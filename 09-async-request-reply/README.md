@@ -35,6 +35,6 @@ curl -s -X POST http://localhost:8089/reports/quick -H 'Content-Type: applicatio
 ## Notes
 
 - **The `async` scope is not a substitute.** It runs work on another thread but persists nothing; a restart loses the job. The persistent VM queue doesn't.
-- **VM queues live inside one app.** To hand work to another app, or survive the loss of a whole worker, use Anypoint MQ or JMS (see pattern 02).
+- **VM queues connect flows within one app** (or apps sharing a domain). To hand work to a separate app, or survive the loss of a whole worker, use Anypoint MQ or JMS (see pattern 02).
 - **Clean up.** Finished jobs expire from the Object Store after `retentionHours`.
 - **Webhooks are an alternative to polling** when the caller can receive a callback.
