@@ -19,11 +19,16 @@ fun newestFirst(items: Array) =
 {
     customerId: profile.customerId,
     profile: profile - "customerId",
-    orders: section(ordersResult, (r) -> {
-        count: sizeOf(r.orders default []),
-        lifetimeValue: sum((r.orders default []).total),
-        currency: r.currency,
-        recent: newestFirst(r.orders default []) take 3
+    orders: section(ordersResult, (r) -> do {
+        var orders = r.orders default []
+        ---
+        {
+            count: sizeOf(orders),
+            // sum() needs an array; on an empty list, selecting .total gives null.
+            lifetimeValue: if (isEmpty(orders)) 0 else sum(orders map $.total),
+            currency: r.currency,
+            recent: newestFirst(orders) take 3
+        }
     }),
     support: section(ticketsResult, (r) -> do {
         var open = (r.tickets default []) filter ($.status != "CLOSED")
