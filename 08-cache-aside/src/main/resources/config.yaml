@@ -1,0 +1,15 @@
+http:
+  port: "8088"
+
+# The rates provider is a mock flow in fx-rates.xml so the app runs on its own.
+rates:
+  host: "localhost"
+  port: "8088"
+  basePath: "/mock/rates"
+  # Simulated latency of the slow upstream provider.
+  mockDelayMs: "800"
+
+cache:
+  # How long a rate stays fresh. Set it from how stale the business can tolerate.
+  ttlSeconds: "300"
+  maxEntries: "1000"

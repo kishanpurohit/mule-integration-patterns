@@ -1,0 +1,174 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<mule xmlns="http://www.mulesoft.org/schema/mule/core"
+      xmlns:http="http://www.mulesoft.org/schema/mule/http"
+      xmlns:vm="http://www.mulesoft.org/schema/mule/vm"
+      xmlns:os="http://www.mulesoft.org/schema/mule/os"
+      xmlns:ee="http://www.mulesoft.org/schema/mule/ee/core"
+      xmlns:doc="http://www.mulesoft.org/schema/mule/documentation"
+      xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+      xsi:schemaLocation="
+        http://www.mulesoft.org/schema/mule/core http://www.mulesoft.org/schema/mule/core/current/mule.xsd
+        http://www.mulesoft.org/schema/mule/http http://www.mulesoft.org/schema/mule/http/current/mule-http.xsd
+        http://www.mulesoft.org/schema/mule/vm http://www.mulesoft.org/schema/mule/vm/current/mule-vm.xsd
+        http://www.mulesoft.org/schema/mule/os http://www.mulesoft.org/schema/mule/os/current/mule-os.xsd
+        http://www.mulesoft.org/schema/mule/ee/core http://www.mulesoft.org/schema/mule/ee/core/current/mule-ee.xsd">
+
+    <configuration-properties doc:name="Configuration properties" file="config.yaml"/>
+
+    <http:listener-config name="HTTP_Listener_config" doc:name="HTTP Listener config">
+        <http:listener-connection host="0.0.0.0" port="${http.port}"/>
+    </http:listener-config>
+
+    <!--
+        report-jobs is PERSISTENT: a job accepted with 202 survives a restart.
+        report-quick is TRANSIENT: it only carries short synchronous requests.
+    -->
+    <vm:config name="VM_Config" doc:name="VM config">
+        <vm:queues>
+            <vm:queue queueName="report-jobs" queueType="PERSISTENT"/>
+            <vm:queue queueName="report-quick" queueType="TRANSIENT"/>
+        </vm:queues>
+    </vm:config>
+
+    <!-- One entry per job: { status: PENDING | RUNNING | DONE | FAILED, result } -->
+    <os:object-store name="report_jobs_store" doc:name="Report jobs" persistent="true"
+                     entryTtl="${reports.retentionHours}" entryTtlUnit="HOURS"/>
+
+    <!-- ===================== Async request-reply ===================== -->
+    <!--
+        POST /reports   { type: "sales" | "stock", rows, simulateMs }
+
+        Accept the work, put it on a persistent queue and answer at once with
+        202 Accepted, a job ID and where to check. The caller never waits on
+        an open connection for minutes.
+    -->
+    <flow name="submit-report-flow">
+        <http:listener doc:name="POST /reports" config-ref="HTTP_Listener_config"
+                       path="/reports" allowedMethods="POST">
+            <http:response statusCode="#[vars.httpStatus default 202]">
+                <http:headers><![CDATA[#[if (vars.location != null) { Location: vars.location } else {}]]]></http:headers>
+            </http:response>
+        </http:listener>
+
+        <choice doc:name="Known report type?">
+            <when expression="#[not (['sales', 'stock'] contains (payload.'type' default ''))]">
+                <raise-error doc:name="Reject" type="APP:INVALID_REQUEST" description="type must be sales or stock"/>
+            </when>
+        </choice>
+
+        <set-variable doc:name="jobId" variableName="jobId" value="#[uuid()]"/>
+        <set-variable doc:name="location" variableName="location" value="#['/reports/' ++ vars.jobId]"/>
+
+        <os:store doc:name="Record PENDING" key="#[vars.jobId]" objectStore="report_jobs_store">
+            <os:value><![CDATA[#[{ status: "PENDING", submittedAt: now() as String }]]]></os:value>
+        </os:store>
+
+        <vm:publish doc:name="Queue the job" config-ref="VM_Config" queueName="report-jobs">
+            <vm:content><![CDATA[#[output application/json --- { jobId: vars.jobId, request: payload }]]]></vm:content>
+        </vm:publish>
+
+        <set-payload doc:name="202 body" value='#[output application/json --- { jobId: vars.jobId, status: "PENDING", statusUrl: vars.location }]'/>
+
+        <error-handler>
+            <on-error-continue doc:name="Bad request" type="APP:INVALID_REQUEST" logException="false">
+                <set-variable variableName="httpStatus" value="#[400]"/>
+                <set-payload value='#[output application/json --- { status: "invalid", message: error.description }]'/>
+            </on-error-continue>
+        </error-handler>
+    </flow>
+
+    <!-- The worker: picks jobs off the persistent queue, one by one. -->
+    <flow name="report-worker-flow">
+        <vm:listener doc:name="report-jobs" config-ref="VM_Config" queueName="report-jobs"/>
+        <set-variable doc:name="jobId" variableName="jobId" value="#[payload.jobId]"/>
+        <os:store doc:name="Mark RUNNING" key="#[vars.jobId]" objectStore="report_jobs_store">
+            <os:value><![CDATA[#[{ status: "RUNNING", startedAt: now() as String }]]]></os:value>
+        </os:store>
+        <set-payload doc:name="Request" value="#[payload.request]"/>
+        <flow-ref doc:name="Build report" name="build-report"/>
+        <os:store doc:name="Mark DONE" key="#[vars.jobId]" objectStore="report_jobs_store">
+            <os:value><![CDATA[#[{ status: "DONE", finishedAt: now() as String, result: payload }]]]></os:value>
+        </os:store>
+        <error-handler>
+            <on-error-continue doc:name="Mark FAILED" type="ANY">
+                <os:store key="#[vars.jobId]" objectStore="report_jobs_store">
+                    <os:value><![CDATA[#[{ status: "FAILED", reason: error.description }]]]></os:value>
+                </os:store>
+            </on-error-continue>
+        </error-handler>
+    </flow>
+
+    <!-- GET /reports/{jobId} : poll for the outcome -->
+    <flow name="get-report-status-flow">
+        <http:listener doc:name="GET /reports/{jobId}" config-ref="HTTP_Listener_config"
+                       path="/reports/{jobId}" allowedMethods="GET">
+            <http:response statusCode="#[vars.httpStatus default 200]">
+                <http:headers><![CDATA[#[if (vars.retryAfter != null) { "Retry-After": vars.retryAfter } else {}]]]></http:headers>
+            </http:response>
+        </http:listener>
+        <set-variable doc:name="jobId" variableName="jobId" value="#[attributes.uriParams.jobId]"/>
+        <os:contains doc:name="Known job?" key="#[vars.jobId]" objectStore="report_jobs_store" target="known"/>
+        <choice doc:name="Status">
+            <when expression="#[not vars.known]">
+                <set-variable variableName="httpStatus" value="#[404]"/>
+                <set-payload value='#[output application/json --- { status: "unknown_job", jobId: vars.jobId }]'/>
+            </when>
+            <otherwise>
+                <os:retrieve doc:name="Job" key="#[vars.jobId]" objectStore="report_jobs_store" target="job"/>
+                <set-variable doc:name="retryAfter" variableName="retryAfter"
+                              value="#[if (['PENDING', 'RUNNING'] contains vars.job.status) p('reports.retryAfterSeconds') else null]"/>
+                <set-payload value='#[output application/json --- { jobId: vars.jobId, status: vars.job.status, result: vars.job.result default null, reason: vars.job.reason default null }]'/>
+            </otherwise>
+        </choice>
+    </flow>
+
+    <!-- ===================== Request-reply over a queue ===================== -->
+    <!--
+        POST /reports/quick
+
+        For small reports, publish-consume gives a synchronous answer while the
+        work still runs in a separate flow: it publishes to the queue and waits
+        for the listener's response. If no answer comes in time it fails with a
+        timeout, and the API points the caller to the async endpoint.
+    -->
+    <flow name="quick-report-flow">
+        <http:listener doc:name="POST /reports/quick" config-ref="HTTP_Listener_config"
+                       path="/reports/quick" allowedMethods="POST">
+            <http:response statusCode="#[vars.httpStatus default 200]"/>
+        </http:listener>
+        <vm:publish-consume doc:name="Ask and wait" config-ref="VM_Config" queueName="report-quick">
+            <vm:content><![CDATA[#[payload]]]></vm:content>
+        </vm:publish-consume>
+        <error-handler>
+            <on-error-continue doc:name="Too slow" type="VM:QUEUE_TIMEOUT" logException="false">
+                <set-variable variableName="httpStatus" value="#[504]"/>
+                <set-payload value='#[output application/json --- { status: "too_slow", hint: "Use POST /reports and poll the status URL." }]'/>
+            </on-error-continue>
+        </error-handler>
+    </flow>
+
+    <flow name="quick-report-worker-flow">
+        <vm:listener doc:name="report-quick" config-ref="VM_Config" queueName="report-quick">
+            <vm:response>
+                <vm:content><![CDATA[#[output application/json --- payload]]]></vm:content>
+            </vm:response>
+        </vm:listener>
+        <flow-ref doc:name="Build report" name="build-report"/>
+    </flow>
+
+    <!-- Stand-in for the slow work: builds rows and waits simulateMs. -->
+    <sub-flow name="build-report">
+        <ee:transform doc:name="Build rows">
+            <ee:message>
+                <ee:set-payload><![CDATA[%dw 2.0
+import wait from dw::Runtime
+output application/java
+var req = payload
+var rows = (1 to (req.rows default 5)) map { line: $, sku: "SKU-" ++ ($ as String), units: $ * 3 }
+---
+wait({ "type": req."type" default "sales", generatedAt: now() as String, rows: rows },
+     req.simulateMs default (p('reports.defaultWorkMs') as Number))]]></ee:set-payload>
+            </ee:message>
+        </ee:transform>
+    </sub-flow>
+</mule>

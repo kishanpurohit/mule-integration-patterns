@@ -1,0 +1,20 @@
+http:
+  port: "8090"
+
+# All carriers are mock flows in mock-carriers.xml so the app runs on its own.
+carriers:
+  host: "localhost"
+  port: "8090"
+  timeoutMs: "2000"
+
+breaker:
+  # Consecutive failures that open the circuit.
+  failureThreshold: "3"
+  # How long the circuit stays open before one trial call is allowed.
+  # Short here so the demo and tests recover quickly; 30-60 s is more typical.
+  cooldownMs: "3000"
+
+fallback:
+  # Static rate card used when no carrier answers. Responses are flagged estimated.
+  ratePerKg: "150"
+  currency: "INR"

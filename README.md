@@ -12,6 +12,12 @@ This repo is the companion code for the integration patterns series on [integrat
 | 2 | Publish-subscribe with guaranteed delivery | An order event delivered to billing, inventory and notifications over an Anypoint MQ exchange, with a dead-letter queue | [`02-pub-sub-guaranteed-delivery`](02-pub-sub-guaranteed-delivery) | Code ready |
 | 3 | Idempotent receiver and safe retries | A payment webhook that is safe to deliver twice, with retries only for transient failures | [`03-idempotent-receiver`](03-idempotent-receiver) | Code ready |
 | 4 | Batch sync with a watermark | A scheduled sync of changed CRM customers into a warehouse table that resumes after failures | [`04-batch-sync-watermark`](04-batch-sync-watermark) | Code ready |
+| 5 | Validation, content enricher and content-based router | Orders validated, enriched with the customer tier and routed to the right distribution centre | [`05-content-router-enricher`](05-content-router-enricher) | Code ready |
+| 6 | Splitter, parallel split and aggregator | A bulk price update processed item by item in parallel, with one summary of successes and failures | [`06-splitter-aggregator`](06-splitter-aggregator) | Code ready |
+| 7 | Saga with compensation | Checkout across inventory, payment and shipping, undone in reverse order when a step fails | [`07-saga-compensation`](07-saga-compensation) | Code ready |
+| 8 | Cache-aside | Slow exchange-rate lookups cached per currency pair, with invalidation | [`08-cache-aside`](08-cache-aside) | Code ready |
+| 9 | Async request-reply | Long-running report jobs accepted with 202, processed from a persistent queue, polled by status URL | [`09-async-request-reply`](09-async-request-reply) | Code ready |
+| 10 | Load balancing, circuit breaker and failover | Shipping rates that keep working when carriers slow down or fail | [`10-resilience-circuit-breaker`](10-resilience-circuit-breaker) | Code ready |
 
 The overview article, which maps each pattern to an API-led layer and a Mule component, will be linked here when it is published.
 

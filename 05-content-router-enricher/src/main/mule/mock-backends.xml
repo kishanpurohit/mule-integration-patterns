@@ -1,0 +1,31 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<mule xmlns="http://www.mulesoft.org/schema/mule/core"
+      xmlns:http="http://www.mulesoft.org/schema/mule/http"
+      xmlns:doc="http://www.mulesoft.org/schema/mule/documentation"
+      xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+      xsi:schemaLocation="
+        http://www.mulesoft.org/schema/mule/core http://www.mulesoft.org/schema/mule/core/current/mule.xsd
+        http://www.mulesoft.org/schema/mule/http http://www.mulesoft.org/schema/mule/http/current/mule-http.xsd">
+
+    <!--
+        Mock customer API: ids ending in "G" are GOLD, "C404" doesn't exist,
+        everything else is STANDARD.
+    -->
+    <flow name="mock-customer-flow">
+        <http:listener doc:name="Mock customer" config-ref="HTTP_Listener_config"
+                       path="/mock/customers/{id}" allowedMethods="GET">
+            <http:response statusCode="#[vars.status default 200]"/>
+        </http:listener>
+        <set-variable variableName="status" value="#[if (attributes.uriParams.id == 'C404') 404 else 200]"/>
+        <set-payload value='#[output application/json --- { customerId: attributes.uriParams.id, tier: if (attributes.uriParams.id endsWith "G") "GOLD" else "STANDARD" }]'/>
+    </flow>
+
+    <!-- Mock distribution centre APIs: one listener, the DC name is in the path. -->
+    <flow name="mock-dc-flow">
+        <http:listener doc:name="Mock DC" config-ref="HTTP_Listener_config"
+                       path="/mock/dc/{dc}" allowedMethods="POST">
+            <http:response statusCode="201"/>
+        </http:listener>
+        <set-payload value='#[output application/json --- { dc: attributes.uriParams.dc, reference: upper(attributes.uriParams.dc) ++ "-" ++ (uuid()[0 to 5]), priority: payload.priority default false }]'/>
+    </flow>
+</mule>

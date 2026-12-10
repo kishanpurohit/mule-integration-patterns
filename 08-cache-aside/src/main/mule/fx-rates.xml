@@ -1,0 +1,120 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<mule xmlns="http://www.mulesoft.org/schema/mule/core"
+      xmlns:http="http://www.mulesoft.org/schema/mule/http"
+      xmlns:os="http://www.mulesoft.org/schema/mule/os"
+      xmlns:ee="http://www.mulesoft.org/schema/mule/ee/core"
+      xmlns:doc="http://www.mulesoft.org/schema/mule/documentation"
+      xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+      xsi:schemaLocation="
+        http://www.mulesoft.org/schema/mule/core http://www.mulesoft.org/schema/mule/core/current/mule.xsd
+        http://www.mulesoft.org/schema/mule/http http://www.mulesoft.org/schema/mule/http/current/mule-http.xsd
+        http://www.mulesoft.org/schema/mule/os http://www.mulesoft.org/schema/mule/os/current/mule-os.xsd
+        http://www.mulesoft.org/schema/mule/ee/core http://www.mulesoft.org/schema/mule/ee/core/current/mule-ee.xsd">
+
+    <configuration-properties doc:name="Configuration properties" file="config.yaml"/>
+
+    <http:listener-config name="HTTP_Listener_config" doc:name="HTTP Listener config">
+        <http:listener-connection host="0.0.0.0" port="${http.port}"/>
+    </http:listener-config>
+
+    <http:request-config name="RATES_API" doc:name="Rates provider" basePath="${rates.basePath}">
+        <http:request-connection host="${rates.host}" port="${rates.port}"/>
+    </http:request-config>
+
+    <!--
+        The cache key is the currency pair, not the whole request, so
+        /fx/usd/inr and /fx/USD/INR share one entry. Entries expire after
+        ttlSeconds. The default Cache scope strategy keeps entries in memory
+        per worker; an explicit Object Store strategy controls size and TTL.
+    -->
+    <ee:object-store-caching-strategy name="FX_Rate_Cache" doc:name="FX rate cache"
+                                      keyGenerationExpression="#[vars.pair]">
+        <os:private-object-store alias="fx_rate_cache" persistent="false"
+                                 entryTtl="${cache.ttlSeconds}" entryTtlUnit="SECONDS"
+                                 maxEntries="${cache.maxEntries}"/>
+    </ee:object-store-caching-strategy>
+
+    <!-- GET /fx/{base}/{quote} -->
+    <flow name="get-fx-rate-flow">
+        <http:listener doc:name="GET /fx/{base}/{quote}" config-ref="HTTP_Listener_config"
+                       path="/fx/{base}/{quote}" allowedMethods="GET">
+            <http:response statusCode="#[vars.httpStatus default 200]"/>
+        </http:listener>
+        <set-variable doc:name="pair" variableName="pair"
+                      value="#[upper(attributes.uriParams.base) ++ '-' ++ upper(attributes.uriParams.quote)]"/>
+
+        <ee:cache doc:name="Cache by pair" cachingStrategy-ref="FX_Rate_Cache">
+            <http:request doc:name="GET provider rate" method="GET" config-ref="RATES_API" path="/{pair}">
+                <http:uri-params><![CDATA[#[{ pair: vars.pair }]]]></http:uri-params>
+            </http:request>
+            <ee:transform doc:name="Shape response">
+                <ee:message>
+                    <ee:set-payload><![CDATA[%dw 2.0
+output application/json
+---
+{ pair: vars.pair, rate: payload.rate, asOf: payload.asOf }]]></ee:set-payload>
+                </ee:message>
+            </ee:transform>
+        </ee:cache>
+
+        <error-handler>
+            <on-error-continue doc:name="Unknown pair" type="HTTP:NOT_FOUND" logException="false">
+                <set-variable variableName="httpStatus" value="#[404]"/>
+                <set-payload value='#[output application/json --- { status: "unknown_pair", pair: vars.pair }]'/>
+            </on-error-continue>
+        </error-handler>
+    </flow>
+
+    <!-- DELETE /fx/cache/{base}/{quote} : drop one pair, for example after a manual rate correction -->
+    <flow name="invalidate-fx-rate-flow">
+        <http:listener doc:name="DELETE /fx/cache/{base}/{quote}" config-ref="HTTP_Listener_config"
+                       path="/fx/cache/{base}/{quote}" allowedMethods="DELETE"/>
+        <set-variable variableName="pair"
+                      value="#[upper(attributes.uriParams.base) ++ '-' ++ upper(attributes.uriParams.quote)]"/>
+        <ee:invalidate-key doc:name="Invalidate pair" cachingStrategy-ref="FX_Rate_Cache"
+                           keyGenerationExpression="#[vars.pair]"/>
+        <set-payload value='#[output application/json --- { status: "invalidated", pair: vars.pair }]'/>
+    </flow>
+
+    <!-- DELETE /fx/cache : drop everything -->
+    <flow name="invalidate-all-fx-rates-flow">
+        <http:listener doc:name="DELETE /fx/cache" config-ref="HTTP_Listener_config"
+                       path="/fx/cache" allowedMethods="DELETE"/>
+        <ee:invalidate-cache doc:name="Invalidate all" cachingStrategy-ref="FX_Rate_Cache"/>
+        <set-payload value='#[output application/json --- { status: "invalidated", pair: "all" }]'/>
+    </flow>
+
+    <!-- ===================== Mock rates provider ===================== -->
+    <!-- Slow (mockDelayMs), counts its calls per pair, and knows three pairs. -->
+    <os:object-store name="mock_provider_calls_store" persistent="false"/>
+
+    <flow name="mock-rates-flow">
+        <http:listener doc:name="Mock provider" config-ref="HTTP_Listener_config"
+                       path="/mock/rates/{pair}" allowedMethods="GET">
+            <http:response statusCode="#[vars.status default 200]"/>
+        </http:listener>
+        <set-variable variableName="pair" value="#[attributes.uriParams.pair]"/>
+        <os:retrieve key="#[vars.pair]" objectStore="mock_provider_calls_store" target="calls">
+            <os:default-value><![CDATA[#[0]]]></os:default-value>
+        </os:retrieve>
+        <os:store key="#[vars.pair]" objectStore="mock_provider_calls_store">
+            <os:value><![CDATA[#[vars.calls + 1]]]></os:value>
+        </os:store>
+        <ee:transform doc:name="Slow answer">
+            <ee:message>
+                <ee:set-payload><![CDATA[%dw 2.0
+import wait from dw::Runtime
+output application/json
+var rates = { "USD-INR": 84.21, "EUR-INR": 91.37, "GBP-INR": 108.64 }
+---
+wait({ pair: vars.pair, rate: rates[vars.pair], asOf: now() as String }, p('rates.mockDelayMs') as Number)]]></ee:set-payload>
+            </ee:message>
+            <ee:variables>
+                <ee:set-variable variableName="status"><![CDATA[%dw 2.0
+output application/java
+---
+if (["USD-INR", "EUR-INR", "GBP-INR"] contains vars.pair) 200 else 404]]></ee:set-variable>
+            </ee:variables>
+        </ee:transform>
+    </flow>
+</mule>

@@ -1,0 +1,73 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<mule xmlns="http://www.mulesoft.org/schema/mule/core"
+      xmlns:munit="http://www.mulesoft.org/schema/mule/munit"
+      xmlns:munit-tools="http://www.mulesoft.org/schema/mule/munit-tools"
+      xmlns:doc="http://www.mulesoft.org/schema/mule/documentation"
+      xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+      xsi:schemaLocation="
+        http://www.mulesoft.org/schema/mule/core http://www.mulesoft.org/schema/mule/core/current/mule.xsd
+        http://www.mulesoft.org/schema/mule/munit http://www.mulesoft.org/schema/mule/munit/current/mule-munit.xsd
+        http://www.mulesoft.org/schema/mule/munit-tools http://www.mulesoft.org/schema/mule/munit-tools/current/mule-munit-tools.xsd">
+
+    <munit:config name="report-jobs-test-suite.xml"/>
+
+    <munit:test name="submit-then-poll-until-done">
+        <munit:enable-flow-sources>
+            <munit:enable-flow-source value="report-worker-flow"/>
+        </munit:enable-flow-sources>
+        <munit:execution>
+            <set-payload value='#[output application/json --- { "type": "sales", rows: 5, simulateMs: 1000 }]' mimeType="application/json"/>
+            <flow-ref name="submit-report-flow"/>
+            <set-variable variableName="submitted" value="#[payload]"/>
+            <set-variable variableName="statusAttrs" value="#[{ uriParams: { jobId: vars.jobId } }]"/>
+            <until-successful doc:name="Poll" maxRetries="30" millisBetweenRetries="250">
+                <munit:set-event cloneOriginalEvent="true">
+                    <munit:attributes value="#[vars.statusAttrs]"/>
+                </munit:set-event>
+                <flow-ref name="get-report-status-flow"/>
+                <munit-tools:assert-that expression="#[payload.status]" is="#[MunitTools::equalTo('DONE')]"/>
+            </until-successful>
+        </munit:execution>
+        <munit:validation>
+            <munit-tools:assert-that expression="#[vars.submitted.status]" is="#[MunitTools::equalTo('PENDING')]"/>
+            <munit-tools:assert-that expression="#[vars.submitted.statusUrl]" is="#[MunitTools::startsWith('/reports/')]"/>
+            <munit-tools:assert-that expression="#[sizeOf(payload.result.rows)]" is="#[MunitTools::equalTo(5)]"/>
+        </munit:validation>
+    </munit:test>
+
+    <munit:test name="unknown-job-is-404">
+        <munit:execution>
+            <munit:set-event>
+                <munit:attributes value="#[{ uriParams: { jobId: 'no-such-job' } }]"/>
+            </munit:set-event>
+            <flow-ref name="get-report-status-flow"/>
+        </munit:execution>
+        <munit:validation>
+            <munit-tools:assert-that expression="#[vars.httpStatus]" is="#[MunitTools::equalTo(404)]"/>
+        </munit:validation>
+    </munit:test>
+
+    <munit:test name="quick-report-answers-in-the-same-call">
+        <munit:enable-flow-sources>
+            <munit:enable-flow-source value="quick-report-worker-flow"/>
+        </munit:enable-flow-sources>
+        <munit:execution>
+            <set-payload value='#[output application/json --- { "type": "stock", rows: 3, simulateMs: 100 }]' mimeType="application/json"/>
+            <flow-ref name="quick-report-flow"/>
+        </munit:execution>
+        <munit:validation>
+            <munit-tools:assert-that expression="#[payload.'type']" is="#[MunitTools::equalTo('stock')]"/>
+            <munit-tools:assert-that expression="#[sizeOf(payload.rows)]" is="#[MunitTools::equalTo(3)]"/>
+        </munit:validation>
+    </munit:test>
+
+    <munit:test name="unknown-report-type-is-400">
+        <munit:execution>
+            <set-payload value='#[output application/json --- { "type": "payroll" }]' mimeType="application/json"/>
+            <flow-ref name="submit-report-flow"/>
+        </munit:execution>
+        <munit:validation>
+            <munit-tools:assert-that expression="#[vars.httpStatus]" is="#[MunitTools::equalTo(400)]"/>
+        </munit:validation>
+    </munit:test>
+</mule>

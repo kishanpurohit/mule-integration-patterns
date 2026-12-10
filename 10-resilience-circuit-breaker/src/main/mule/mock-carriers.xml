@@ -1,0 +1,71 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<mule xmlns="http://www.mulesoft.org/schema/mule/core"
+      xmlns:http="http://www.mulesoft.org/schema/mule/http"
+      xmlns:os="http://www.mulesoft.org/schema/mule/os"
+      xmlns:doc="http://www.mulesoft.org/schema/mule/documentation"
+      xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+      xsi:schemaLocation="
+        http://www.mulesoft.org/schema/mule/core http://www.mulesoft.org/schema/mule/core/current/mule.xsd
+        http://www.mulesoft.org/schema/mule/http http://www.mulesoft.org/schema/mule/http/current/mule-http.xsd
+        http://www.mulesoft.org/schema/mule/os http://www.mulesoft.org/schema/mule/os/current/mule-os.xsd">
+
+    <!--
+        Mock carriers. Switch them up or down with
+          POST /mock/mode/{primary|secondary}/{up|down}
+        Each node counts its calls so you can see the circuit breaker skipping it.
+    -->
+    <os:object-store name="mock_mode_store" persistent="false"/>
+    <os:object-store name="mock_calls_store" persistent="false"/>
+
+    <flow name="mock-set-mode-flow">
+        <http:listener config-ref="HTTP_Listener_config" path="/mock/mode/{carrier}/{mode}" allowedMethods="POST"/>
+        <os:store key="#[attributes.uriParams.carrier]" objectStore="mock_mode_store">
+            <os:value><![CDATA[#[attributes.uriParams.mode]]]></os:value>
+        </os:store>
+        <set-payload value='#[output application/json --- { carrier: attributes.uriParams.carrier, mode: attributes.uriParams.mode }]'/>
+    </flow>
+
+    <flow name="mock-primary-a-flow">
+        <http:listener config-ref="HTTP_Listener_config" path="/mock/primary-a/rates" allowedMethods="GET">
+            <http:response statusCode="#[vars.status]"/>
+        </http:listener>
+        <set-variable variableName="node" value="A"/>
+        <set-variable variableName="carrier" value="primary"/>
+        <set-variable variableName="ratePerKg" value="#[100]"/>
+        <flow-ref name="mock-carrier-answer"/>
+    </flow>
+
+    <flow name="mock-primary-b-flow">
+        <http:listener config-ref="HTTP_Listener_config" path="/mock/primary-b/rates" allowedMethods="GET">
+            <http:response statusCode="#[vars.status]"/>
+        </http:listener>
+        <set-variable variableName="node" value="B"/>
+        <set-variable variableName="carrier" value="primary"/>
+        <set-variable variableName="ratePerKg" value="#[100]"/>
+        <flow-ref name="mock-carrier-answer"/>
+    </flow>
+
+    <flow name="mock-secondary-flow">
+        <http:listener config-ref="HTTP_Listener_config" path="/mock/secondary/rates" allowedMethods="GET">
+            <http:response statusCode="#[vars.status]"/>
+        </http:listener>
+        <set-variable variableName="node" value="S"/>
+        <set-variable variableName="carrier" value="secondary"/>
+        <set-variable variableName="ratePerKg" value="#[120]"/>
+        <flow-ref name="mock-carrier-answer"/>
+    </flow>
+
+    <sub-flow name="mock-carrier-answer">
+        <os:retrieve key="#[vars.node]" objectStore="mock_calls_store" target="calls">
+            <os:default-value><![CDATA[#[0]]]></os:default-value>
+        </os:retrieve>
+        <os:store key="#[vars.node]" objectStore="mock_calls_store">
+            <os:value><![CDATA[#[vars.calls + 1]]]></os:value>
+        </os:store>
+        <os:retrieve key="#[vars.carrier]" objectStore="mock_mode_store" target="mode">
+            <os:default-value><![CDATA[#['up']]]></os:default-value>
+        </os:retrieve>
+        <set-variable variableName="status" value="#[if (vars.mode == 'down') 503 else 200]"/>
+        <set-payload value='#[output application/json --- if (vars.mode == "down") { error: "carrier unavailable" } else { node: vars.node, rate: ((attributes.queryParams.weightKg default "1") as Number) * vars.ratePerKg, currency: "INR" }]'/>
+    </sub-flow>
+</mule>

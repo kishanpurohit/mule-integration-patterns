@@ -1,0 +1,10 @@
+http:
+  port: "8089"
+
+reports:
+  # Simulated work time when the request doesn't say (simulateMs).
+  defaultWorkMs: "2000"
+  # How long finished jobs are kept for the caller to collect.
+  retentionHours: "24"
+  # Suggested polling interval sent back in Retry-After.
+  retryAfterSeconds: "2"

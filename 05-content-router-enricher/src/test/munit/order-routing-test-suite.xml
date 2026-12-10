@@ -1,0 +1,83 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<mule xmlns="http://www.mulesoft.org/schema/mule/core"
+      xmlns:munit="http://www.mulesoft.org/schema/mule/munit"
+      xmlns:munit-tools="http://www.mulesoft.org/schema/mule/munit-tools"
+      xmlns:doc="http://www.mulesoft.org/schema/mule/documentation"
+      xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+      xsi:schemaLocation="
+        http://www.mulesoft.org/schema/mule/core http://www.mulesoft.org/schema/mule/core/current/mule.xsd
+        http://www.mulesoft.org/schema/mule/munit http://www.mulesoft.org/schema/mule/munit/current/mule-munit.xsd
+        http://www.mulesoft.org/schema/mule/munit-tools http://www.mulesoft.org/schema/mule/munit-tools/current/mule-munit-tools.xsd">
+
+    <munit:config name="order-routing-test-suite.xml"/>
+
+    <munit:test name="indian-gold-order-goes-to-india-dc-with-priority">
+        <munit:enable-flow-sources>
+            <munit:enable-flow-source value="mock-customer-flow"/>
+            <munit:enable-flow-source value="mock-dc-flow"/>
+        </munit:enable-flow-sources>
+        <munit:execution>
+            <set-payload value='#[output application/json --- { orderId: "SO-5001", customerId: "C100G", email: "asha.verma@example.com", shipTo: { country: "IN" }, items: [ { sku: "KB-01", qty: 1 } ] }]' mimeType="application/json"/>
+            <flow-ref name="fulfil-order-flow"/>
+        </munit:execution>
+        <munit:validation>
+            <munit-tools:assert-that expression="#[payload.routedTo]" is="#[MunitTools::equalTo('india-dc')]"/>
+            <munit-tools:assert-that expression="#[payload.priority]" is="#[MunitTools::equalTo(true)]"/>
+            <munit-tools:assert-that expression="#[payload.dcReference]" is="#[MunitTools::startsWith('INDIA-DC-')]"/>
+        </munit:validation>
+    </munit:test>
+
+    <munit:test name="german-standard-order-goes-to-eu-dc">
+        <munit:enable-flow-sources>
+            <munit:enable-flow-source value="mock-customer-flow"/>
+            <munit:enable-flow-source value="mock-dc-flow"/>
+        </munit:enable-flow-sources>
+        <munit:execution>
+            <set-payload value='#[output application/json --- { orderId: "SO-5002", customerId: "C2001", email: "jonas@example.com", shipTo: { country: "DE" }, items: [ { sku: "MS-02", qty: 2 } ] }]' mimeType="application/json"/>
+            <flow-ref name="fulfil-order-flow"/>
+        </munit:execution>
+        <munit:validation>
+            <munit-tools:assert-that expression="#[payload.routedTo]" is="#[MunitTools::equalTo('eu-dc')]"/>
+            <munit-tools:assert-that expression="#[payload.priority]" is="#[MunitTools::equalTo(false)]"/>
+            <munit-tools:assert-that expression="#[payload.customerTier]" is="#[MunitTools::equalTo('STANDARD')]"/>
+        </munit:validation>
+    </munit:test>
+
+    <munit:test name="other-countries-go-to-global-dc">
+        <munit:enable-flow-sources>
+            <munit:enable-flow-source value="mock-customer-flow"/>
+            <munit:enable-flow-source value="mock-dc-flow"/>
+        </munit:enable-flow-sources>
+        <munit:execution>
+            <set-payload value='#[output application/json --- { orderId: "SO-5003", customerId: "C3001", email: "sam@example.com", shipTo: { country: "US" }, items: [ { sku: "KB-01", qty: 1 } ] }]' mimeType="application/json"/>
+            <flow-ref name="fulfil-order-flow"/>
+        </munit:execution>
+        <munit:validation>
+            <munit-tools:assert-that expression="#[payload.routedTo]" is="#[MunitTools::equalTo('global-dc')]"/>
+        </munit:validation>
+    </munit:test>
+
+    <munit:test name="invalid-email-is-rejected-before-any-call">
+        <munit:execution>
+            <set-payload value='#[output application/json --- { orderId: "SO-5004", customerId: "C100G", email: "not-an-email", shipTo: { country: "IN" }, items: [] }]' mimeType="application/json"/>
+            <flow-ref name="fulfil-order-flow"/>
+        </munit:execution>
+        <munit:validation>
+            <munit-tools:assert-that expression="#[vars.httpStatus]" is="#[MunitTools::equalTo(400)]"/>
+            <munit-tools:assert-that expression="#[payload.status]" is="#[MunitTools::equalTo('invalid')]"/>
+        </munit:validation>
+    </munit:test>
+
+    <munit:test name="unknown-customer-returns-404">
+        <munit:enable-flow-sources>
+            <munit:enable-flow-source value="mock-customer-flow"/>
+        </munit:enable-flow-sources>
+        <munit:execution>
+            <set-payload value='#[output application/json --- { orderId: "SO-5005", customerId: "C404", email: "ghost@example.com", shipTo: { country: "IN" }, items: [] }]' mimeType="application/json"/>
+            <flow-ref name="fulfil-order-flow"/>
+        </munit:execution>
+        <munit:validation>
+            <munit-tools:assert-that expression="#[vars.httpStatus]" is="#[MunitTools::equalTo(404)]"/>
+        </munit:validation>
+    </munit:test>
+</mule>

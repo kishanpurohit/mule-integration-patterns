@@ -1,0 +1,135 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<mule xmlns="http://www.mulesoft.org/schema/mule/core"
+      xmlns:munit="http://www.mulesoft.org/schema/mule/munit"
+      xmlns:munit-tools="http://www.mulesoft.org/schema/mule/munit-tools"
+      xmlns:os="http://www.mulesoft.org/schema/mule/os"
+      xmlns:doc="http://www.mulesoft.org/schema/mule/documentation"
+      xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+      xsi:schemaLocation="
+        http://www.mulesoft.org/schema/mule/core http://www.mulesoft.org/schema/mule/core/current/mule.xsd
+        http://www.mulesoft.org/schema/mule/munit http://www.mulesoft.org/schema/mule/munit/current/mule-munit.xsd
+        http://www.mulesoft.org/schema/mule/munit-tools http://www.mulesoft.org/schema/mule/munit-tools/current/mule-munit-tools.xsd
+        http://www.mulesoft.org/schema/mule/os http://www.mulesoft.org/schema/mule/os/current/mule-os.xsd">
+
+    <!--
+        Each test sets the carrier modes and resets the breaker first, because
+        the stores are shared by every test in the suite.
+    -->
+    <munit:config name="shipping-rates-test-suite.xml"/>
+
+    <sub-flow name="test-set-modes">
+        <munit:set-event cloneOriginalEvent="true">
+            <munit:attributes value="#[{ uriParams: { carrier: 'primary', mode: vars.primaryMode } }]"/>
+        </munit:set-event>
+        <flow-ref name="mock-set-mode-flow"/>
+        <munit:set-event cloneOriginalEvent="true">
+            <munit:attributes value="#[{ uriParams: { carrier: 'secondary', mode: vars.secondaryMode } }]"/>
+        </munit:set-event>
+        <flow-ref name="mock-set-mode-flow"/>
+        <flow-ref name="breaker-reset-flow"/>
+    </sub-flow>
+
+    <sub-flow name="test-get-rate">
+        <munit:set-event cloneOriginalEvent="true">
+            <munit:attributes value="#[{ queryParams: { weightKg: '2', to: 'IN' } }]"/>
+        </munit:set-event>
+        <flow-ref name="get-shipping-rate-flow"/>
+    </sub-flow>
+
+    <munit:test name="healthy-primary-alternates-nodes">
+        <munit:enable-flow-sources>
+            <munit:enable-flow-source value="mock-primary-a-flow"/>
+            <munit:enable-flow-source value="mock-primary-b-flow"/>
+        </munit:enable-flow-sources>
+        <munit:execution>
+            <set-variable variableName="primaryMode" value="up"/>
+            <set-variable variableName="secondaryMode" value="up"/>
+            <flow-ref name="test-set-modes"/>
+            <flow-ref name="test-get-rate"/>
+            <set-variable variableName="first" value="#[payload]"/>
+            <flow-ref name="test-get-rate"/>
+        </munit:execution>
+        <munit:validation>
+            <munit-tools:assert-that expression="#[payload.carrier]" is="#[MunitTools::equalTo('primary')]"/>
+            <munit-tools:assert-that expression="#[payload.rate]" is="#[MunitTools::equalTo(200)]"/>
+            <munit-tools:assert-that expression="#[payload.node != vars.first.node]" is="#[MunitTools::equalTo(true)]"/>
+        </munit:validation>
+    </munit:test>
+
+    <munit:test name="primary-down-fails-over-and-opens-the-circuit">
+        <munit:enable-flow-sources>
+            <munit:enable-flow-source value="mock-primary-a-flow"/>
+            <munit:enable-flow-source value="mock-primary-b-flow"/>
+            <munit:enable-flow-source value="mock-secondary-flow"/>
+        </munit:enable-flow-sources>
+        <munit:execution>
+            <set-variable variableName="primaryMode" value="down"/>
+            <set-variable variableName="secondaryMode" value="up"/>
+            <flow-ref name="test-set-modes"/>
+            <flow-ref name="test-get-rate"/>
+            <flow-ref name="test-get-rate"/>
+            <flow-ref name="test-get-rate"/>
+            <flow-ref name="breaker-status-flow"/>
+            <set-variable variableName="breakerAfterThree" value="#[payload]"/>
+            <os:retrieve key="A" objectStore="mock_calls_store" target="aBefore"><os:default-value><![CDATA[#[0]]]></os:default-value></os:retrieve>
+            <os:retrieve key="B" objectStore="mock_calls_store" target="bBefore"><os:default-value><![CDATA[#[0]]]></os:default-value></os:retrieve>
+            <flow-ref name="test-get-rate"/>
+            <os:retrieve key="A" objectStore="mock_calls_store" target="aAfter"><os:default-value><![CDATA[#[0]]]></os:default-value></os:retrieve>
+            <os:retrieve key="B" objectStore="mock_calls_store" target="bAfter"><os:default-value><![CDATA[#[0]]]></os:default-value></os:retrieve>
+        </munit:execution>
+        <munit:validation>
+            <munit-tools:assert-that expression="#[payload.carrier]" is="#[MunitTools::equalTo('secondary')]"/>
+            <munit-tools:assert-that expression="#[vars.breakerAfterThree.state]" is="#[MunitTools::equalTo('OPEN')]"/>
+            <munit-tools:assert-that doc:name="Primary not called while open"
+                                     expression="#[(vars.aAfter + vars.bAfter) - (vars.aBefore + vars.bBefore)]" is="#[MunitTools::equalTo(0)]"/>
+        </munit:validation>
+    </munit:test>
+
+    <munit:test name="everything-down-returns-an-estimate">
+        <munit:enable-flow-sources>
+            <munit:enable-flow-source value="mock-primary-a-flow"/>
+            <munit:enable-flow-source value="mock-primary-b-flow"/>
+            <munit:enable-flow-source value="mock-secondary-flow"/>
+        </munit:enable-flow-sources>
+        <munit:execution>
+            <set-variable variableName="primaryMode" value="down"/>
+            <set-variable variableName="secondaryMode" value="down"/>
+            <flow-ref name="test-set-modes"/>
+            <flow-ref name="test-get-rate"/>
+        </munit:execution>
+        <munit:validation>
+            <munit-tools:assert-that expression="#[payload.carrier]" is="#[MunitTools::equalTo('fallback')]"/>
+            <munit-tools:assert-that expression="#[payload.estimated]" is="#[MunitTools::equalTo(true)]"/>
+            <munit-tools:assert-that expression="#[payload.rate]" is="#[MunitTools::equalTo(300)]"/>
+        </munit:validation>
+    </munit:test>
+
+    <munit:test name="circuit-closes-after-cooldown-when-primary-recovers">
+        <munit:enable-flow-sources>
+            <munit:enable-flow-source value="mock-primary-a-flow"/>
+            <munit:enable-flow-source value="mock-primary-b-flow"/>
+            <munit:enable-flow-source value="mock-secondary-flow"/>
+        </munit:enable-flow-sources>
+        <munit:execution>
+            <set-variable variableName="primaryMode" value="down"/>
+            <set-variable variableName="secondaryMode" value="up"/>
+            <flow-ref name="test-set-modes"/>
+            <flow-ref name="test-get-rate"/>
+            <flow-ref name="test-get-rate"/>
+            <flow-ref name="test-get-rate"/>
+            <!-- primary recovers; keep asking until the cooldown ends and the trial call succeeds -->
+            <munit:set-event cloneOriginalEvent="true">
+                <munit:attributes value="#[{ uriParams: { carrier: 'primary', mode: 'up' } }]"/>
+            </munit:set-event>
+            <flow-ref name="mock-set-mode-flow"/>
+            <until-successful maxRetries="20" millisBetweenRetries="500">
+                <flow-ref name="test-get-rate"/>
+                <munit-tools:assert-that expression="#[payload.carrier]" is="#[MunitTools::equalTo('primary')]"/>
+            </until-successful>
+            <flow-ref name="breaker-status-flow"/>
+        </munit:execution>
+        <munit:validation>
+            <munit-tools:assert-that expression="#[payload.state]" is="#[MunitTools::equalTo('CLOSED')]"/>
+        </munit:validation>
+    </munit:test>
+</mule>

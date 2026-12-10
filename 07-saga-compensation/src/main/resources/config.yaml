@@ -1,0 +1,12 @@
+http:
+  port: "8087"
+
+# Inventory, payment and shipping are mock flows in mock-services.xml.
+services:
+  host: "localhost"
+  port: "8087"
+
+compensation:
+  # Undo calls must eventually succeed, so they are retried before giving up.
+  maxRetries: "3"
+  retryIntervalMs: "500"

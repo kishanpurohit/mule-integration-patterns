@@ -1,0 +1,128 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<mule xmlns="http://www.mulesoft.org/schema/mule/core"
+      xmlns:http="http://www.mulesoft.org/schema/mule/http"
+      xmlns:ee="http://www.mulesoft.org/schema/mule/ee/core"
+      xmlns:doc="http://www.mulesoft.org/schema/mule/documentation"
+      xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+      xsi:schemaLocation="
+        http://www.mulesoft.org/schema/mule/core http://www.mulesoft.org/schema/mule/core/current/mule.xsd
+        http://www.mulesoft.org/schema/mule/http http://www.mulesoft.org/schema/mule/http/current/mule-http.xsd
+        http://www.mulesoft.org/schema/mule/ee/core http://www.mulesoft.org/schema/mule/ee/core/current/mule-ee.xsd">
+
+    <configuration-properties doc:name="Configuration properties" file="config.yaml"/>
+
+    <http:listener-config name="HTTP_Listener_config" doc:name="HTTP Listener config">
+        <http:listener-connection host="0.0.0.0" port="${http.port}"/>
+    </http:listener-config>
+
+    <http:request-config name="PRICING_API" doc:name="Pricing system API" basePath="${pricing.basePath}">
+        <http:request-connection host="${pricing.host}" port="${pricing.port}"/>
+    </http:request-config>
+
+    <!--
+        POST /prices/bulk   { items: [ { sku, price, currency } ] }
+
+        Splitter: Parallel For Each splits the list and sends up to
+        maxConcurrency items to the pricing system at the same time.
+        Aggregator: Parallel For Each returns the results in the original
+        order; a DataWeave step turns them into one summary.
+
+        Each item handles its own failure (try + on-error-continue), so one
+        bad SKU doesn't fail the whole request.
+    -->
+    <flow name="bulk-price-update-parallel-flow">
+        <http:listener doc:name="POST /prices/bulk" config-ref="HTTP_Listener_config"
+                       path="/prices/bulk" allowedMethods="POST"/>
+        <set-variable doc:name="mode" variableName="mode" value="parallel"/>
+        <set-variable doc:name="startedAt" variableName="startedAt" value="#[now() as Number {unit: 'milliseconds'}]"/>
+
+        <parallel-foreach doc:name="Update each price" collection="#[payload.items default []]"
+                          maxConcurrency="${pricing.maxConcurrency}" timeout="${pricing.itemTimeoutMs}">
+            <flow-ref doc:name="Update one price" name="update-one-price"/>
+        </parallel-foreach>
+
+        <flow-ref doc:name="Summarise" name="summarise-results"/>
+    </flow>
+
+    <!--
+        POST /prices/bulk-sequential
+
+        The same work with For Each: one item at a time. For Each doesn't
+        change the payload, so results are collected in a variable.
+    -->
+    <flow name="bulk-price-update-sequential-flow">
+        <http:listener doc:name="POST /prices/bulk-sequential" config-ref="HTTP_Listener_config"
+                       path="/prices/bulk-sequential" allowedMethods="POST"/>
+        <set-variable doc:name="mode" variableName="mode" value="sequential"/>
+        <set-variable doc:name="startedAt" variableName="startedAt" value="#[now() as Number {unit: 'milliseconds'}]"/>
+        <set-variable doc:name="results" variableName="results" value="#[[]]"/>
+
+        <foreach doc:name="Update each price" collection="#[payload.items default []]">
+            <flow-ref doc:name="Update one price" name="update-one-price"/>
+            <set-variable doc:name="Collect" variableName="results" value="#[vars.results ++ [payload]]"/>
+        </foreach>
+
+        <set-payload doc:name="Results" value="#[vars.results]"/>
+        <flow-ref doc:name="Summarise" name="summarise-results"/>
+    </flow>
+
+    <!-- One item: validate, send to the pricing system, return a result either way. -->
+    <sub-flow name="update-one-price">
+        <set-variable doc:name="sku" variableName="sku" value="#[payload.sku default 'unknown']"/>
+        <try doc:name="Item">
+            <choice doc:name="Valid price?">
+                <when expression="#[(payload.price default 0) &lt;= 0]">
+                    <raise-error doc:name="Invalid" type="APP:INVALID_PRICE" description="price must be greater than zero"/>
+                </when>
+            </choice>
+            <http:request doc:name="PUT price" method="PUT" config-ref="PRICING_API" path="/{sku}">
+                <http:body><![CDATA[#[output application/json --- { price: payload.price, currency: payload.currency default "INR" }]]]></http:body>
+                <http:uri-params><![CDATA[#[{ sku: vars.sku }]]]></http:uri-params>
+            </http:request>
+            <set-payload doc:name="Updated" value='#[output application/java --- { sku: vars.sku, status: "updated" }]'/>
+            <error-handler>
+                <on-error-continue doc:name="Record failure" type="ANY" logException="false">
+                    <set-payload doc:name="Failed" value='#[output application/java --- { sku: vars.sku, status: "failed", reason: error.errorType.namespace ++ ":" ++ error.errorType.identifier }]'/>
+                </on-error-continue>
+            </error-handler>
+        </try>
+    </sub-flow>
+
+    <!-- Aggregate: works on Parallel For Each output (a list of messages) and on the For Each list. -->
+    <sub-flow name="summarise-results">
+        <ee:transform doc:name="Summary">
+            <ee:message>
+                <ee:set-payload><![CDATA[%dw 2.0
+output application/json
+var results = payload map ((m) -> m.payload default m)
+---
+{
+    mode: vars.mode,
+    total: sizeOf(results),
+    updated: sizeOf(results filter ($.status == "updated")),
+    failed: results filter ($.status == "failed"),
+    durationMs: (now() as Number {unit: "milliseconds"}) - vars.startedAt
+}]]></ee:set-payload>
+            </ee:message>
+        </ee:transform>
+    </sub-flow>
+
+    <!-- ===================== Mock pricing system ===================== -->
+    <!-- Takes mockDelayMs per item; SKUs starting with UNKNOWN don't exist (404). -->
+    <flow name="mock-pricing-flow">
+        <http:listener doc:name="Mock pricing" config-ref="HTTP_Listener_config"
+                       path="/mock/prices/{sku}" allowedMethods="PUT">
+            <http:response statusCode="#[vars.status default 200]"/>
+        </http:listener>
+        <set-variable variableName="status" value="#[if (attributes.uriParams.sku startsWith 'UNKNOWN') 404 else 200]"/>
+        <ee:transform doc:name="Slow response">
+            <ee:message>
+                <ee:set-payload><![CDATA[%dw 2.0
+import wait from dw::Runtime
+output application/json
+---
+wait({ sku: attributes.uriParams.sku, price: payload.price }, p('pricing.mockDelayMs') as Number)]]></ee:set-payload>
+            </ee:message>
+        </ee:transform>
+    </flow>
+</mule>

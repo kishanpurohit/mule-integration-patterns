@@ -1,0 +1,118 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<mule xmlns="http://www.mulesoft.org/schema/mule/core"
+      xmlns:http="http://www.mulesoft.org/schema/mule/http"
+      xmlns:validation="http://www.mulesoft.org/schema/mule/validation"
+      xmlns:ee="http://www.mulesoft.org/schema/mule/ee/core"
+      xmlns:doc="http://www.mulesoft.org/schema/mule/documentation"
+      xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+      xsi:schemaLocation="
+        http://www.mulesoft.org/schema/mule/core http://www.mulesoft.org/schema/mule/core/current/mule.xsd
+        http://www.mulesoft.org/schema/mule/http http://www.mulesoft.org/schema/mule/http/current/mule-http.xsd
+        http://www.mulesoft.org/schema/mule/validation http://www.mulesoft.org/schema/mule/validation/current/mule-validation.xsd
+        http://www.mulesoft.org/schema/mule/ee/core http://www.mulesoft.org/schema/mule/ee/core/current/mule-ee.xsd">
+
+    <configuration-properties doc:name="Configuration properties" file="config.yaml"/>
+
+    <http:listener-config name="HTTP_Listener_config" doc:name="HTTP Listener config">
+        <http:listener-connection host="0.0.0.0" port="${http.port}"/>
+    </http:listener-config>
+
+    <http:request-config name="CUSTOMER_API" doc:name="Customer system API" basePath="${customer.basePath}">
+        <http:request-connection host="${customer.host}" port="${customer.port}"/>
+    </http:request-config>
+
+    <http:request-config name="FULFILMENT_API" doc:name="Distribution centre APIs" basePath="${fulfilment.basePath}">
+        <http:request-connection host="${fulfilment.host}" port="${fulfilment.port}"/>
+    </http:request-config>
+
+    <!--
+        POST /orders/fulfil
+
+        1. Validation (message filter): reject bad input before it costs anything.
+        2. Content enricher: fetch the customer's tier into a target variable,
+           so the order payload stays untouched.
+        3. Content-based router: pick the distribution centre from the
+           shipping country, and flag GOLD customers as priority.
+    -->
+    <flow name="fulfil-order-flow">
+        <http:listener doc:name="POST /orders/fulfil" config-ref="HTTP_Listener_config"
+                       path="/orders/fulfil" allowedMethods="POST">
+            <http:response statusCode="#[vars.httpStatus default 200]"/>
+            <http:error-response statusCode="#[vars.httpStatus default 500]">
+                <http:body><![CDATA[#[payload]]]></http:body>
+            </http:error-response>
+        </http:listener>
+
+        <!-- 1. Validate -->
+        <validation:is-not-blank-string doc:name="Has orderId" value="#[payload.orderId default '']"
+                                        message="orderId is required"/>
+        <validation:is-not-blank-string doc:name="Has customerId" value="#[payload.customerId default '']"
+                                        message="customerId is required"/>
+        <validation:is-email doc:name="Valid email" email="#[payload.email default '']"
+                             message="email is not a valid address"/>
+
+        <set-variable doc:name="order" variableName="order" value="#[payload]"/>
+
+        <!-- 2. Enrich: the response lands in vars.customer; the payload is unchanged. -->
+        <http:request doc:name="GET customer" method="GET" config-ref="CUSTOMER_API"
+                      path="/{id}" target="customer">
+            <http:uri-params><![CDATA[#[{ id: payload.customerId }]]]></http:uri-params>
+        </http:request>
+
+        <set-variable doc:name="priority" variableName="priority"
+                      value="#[(vars.customer.tier default 'STANDARD') == 'GOLD']"/>
+        <set-variable doc:name="dcRequest" variableName="dcRequest"
+                      value='#[output application/json --- { orderId: vars.order.orderId, items: vars.order.items, priority: vars.priority }]'/>
+
+        <!-- 3. Route by content -->
+        <choice doc:name="Which distribution centre?">
+            <when expression="#[(vars.order.shipTo.country default '') == 'IN']">
+                <set-variable doc:name="india-dc" variableName="routedTo" value="india-dc"/>
+                <http:request doc:name="POST India DC" method="POST" config-ref="FULFILMENT_API"
+                              path="/india-dc" target="dcResult">
+                    <http:body><![CDATA[#[vars.dcRequest]]]></http:body>
+                </http:request>
+            </when>
+            <when expression="#[(p('routing.euCountries') splitBy ',') contains (vars.order.shipTo.country default '')]">
+                <set-variable doc:name="eu-dc" variableName="routedTo" value="eu-dc"/>
+                <http:request doc:name="POST EU DC" method="POST" config-ref="FULFILMENT_API"
+                              path="/eu-dc" target="dcResult">
+                    <http:body><![CDATA[#[vars.dcRequest]]]></http:body>
+                </http:request>
+            </when>
+            <otherwise>
+                <set-variable doc:name="global-dc" variableName="routedTo" value="global-dc"/>
+                <http:request doc:name="POST global DC" method="POST" config-ref="FULFILMENT_API"
+                              path="/global-dc" target="dcResult">
+                    <http:body><![CDATA[#[vars.dcRequest]]]></http:body>
+                </http:request>
+            </otherwise>
+        </choice>
+
+        <ee:transform doc:name="Response">
+            <ee:message>
+                <ee:set-payload><![CDATA[%dw 2.0
+output application/json
+---
+{
+    orderId: vars.order.orderId,
+    routedTo: vars.routedTo,
+    priority: vars.priority,
+    customerTier: vars.customer.tier,
+    dcReference: vars.dcResult.reference
+}]]></ee:set-payload>
+            </ee:message>
+        </ee:transform>
+
+        <error-handler>
+            <on-error-continue doc:name="Invalid input" type="VALIDATION:BLANK_STRING, VALIDATION:INVALID_EMAIL" logException="false">
+                <set-variable doc:name="400" variableName="httpStatus" value="#[400]"/>
+                <set-payload doc:name="Error" value='#[output application/json --- { status: "invalid", message: error.description }]'/>
+            </on-error-continue>
+            <on-error-continue doc:name="Unknown customer" type="HTTP:NOT_FOUND" logException="false">
+                <set-variable doc:name="404" variableName="httpStatus" value="#[404]"/>
+                <set-payload doc:name="Error" value='#[output application/json --- { status: "unknown_customer", customerId: vars.order.customerId default null }]'/>
+            </on-error-continue>
+        </error-handler>
+    </flow>
+</mule>

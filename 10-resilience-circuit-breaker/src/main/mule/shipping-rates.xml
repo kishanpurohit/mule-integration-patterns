@@ -1,0 +1,152 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<mule xmlns="http://www.mulesoft.org/schema/mule/core"
+      xmlns:http="http://www.mulesoft.org/schema/mule/http"
+      xmlns:os="http://www.mulesoft.org/schema/mule/os"
+      xmlns:ee="http://www.mulesoft.org/schema/mule/ee/core"
+      xmlns:doc="http://www.mulesoft.org/schema/mule/documentation"
+      xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+      xsi:schemaLocation="
+        http://www.mulesoft.org/schema/mule/core http://www.mulesoft.org/schema/mule/core/current/mule.xsd
+        http://www.mulesoft.org/schema/mule/http http://www.mulesoft.org/schema/mule/http/current/mule-http.xsd
+        http://www.mulesoft.org/schema/mule/os http://www.mulesoft.org/schema/mule/os/current/mule-os.xsd
+        http://www.mulesoft.org/schema/mule/ee/core http://www.mulesoft.org/schema/mule/ee/core/current/mule-ee.xsd">
+
+    <configuration-properties doc:name="Configuration properties" file="config.yaml"/>
+
+    <http:listener-config name="HTTP_Listener_config" doc:name="HTTP Listener config">
+        <http:listener-connection host="0.0.0.0" port="${http.port}"/>
+    </http:listener-config>
+
+    <!-- The primary carrier runs two equivalent nodes; the secondary is a different carrier. -->
+    <http:request-config name="PRIMARY_A_API" doc:name="Primary carrier, node A" basePath="/mock/primary-a">
+        <http:request-connection host="${carriers.host}" port="${carriers.port}"/>
+    </http:request-config>
+    <http:request-config name="PRIMARY_B_API" doc:name="Primary carrier, node B" basePath="/mock/primary-b">
+        <http:request-connection host="${carriers.host}" port="${carriers.port}"/>
+    </http:request-config>
+    <http:request-config name="SECONDARY_API" doc:name="Secondary carrier" basePath="/mock/secondary">
+        <http:request-connection host="${carriers.host}" port="${carriers.port}"/>
+    </http:request-config>
+
+    <!-- Circuit state for the primary carrier: { state: CLOSED | OPEN, failures, openedAt } -->
+    <os:object-store name="breaker_store" doc:name="Circuit breaker state" persistent="false"/>
+
+    <!--
+        GET /rates?weightKg=2&to=IN
+
+        Three layers of resilience:
+          1. Load balancing: Round Robin spreads calls across primary nodes A and B.
+          2. Circuit breaker: after N failures in a row the primary is skipped
+             for a cooldown period instead of being called and timing out.
+          3. Failover: First Successful tries primary, then the secondary
+             carrier, then a static rate card flagged as an estimate.
+    -->
+    <flow name="get-shipping-rate-flow">
+        <http:listener doc:name="GET /rates" config-ref="HTTP_Listener_config"
+                       path="/rates" allowedMethods="GET"/>
+        <set-variable doc:name="request" variableName="request"
+                      value="#[{ weightKg: (attributes.queryParams.weightKg default '1') as Number, to: attributes.queryParams.to default 'IN' }]"/>
+        <set-variable doc:name="carrierQuery" variableName="carrierQuery"
+                      value="#[{ weightKg: vars.request.weightKg as String, to: vars.request.to }]"/>
+
+        <first-successful doc:name="Primary, then secondary, then estimate">
+            <route>
+                <flow-ref doc:name="Primary (with breaker)" name="primary-with-breaker"/>
+            </route>
+            <route>
+                <http:request doc:name="Secondary carrier" method="GET" config-ref="SECONDARY_API"
+                              path="/rates" responseTimeout="${carriers.timeoutMs}">
+                    <http:query-params><![CDATA[#[vars.carrierQuery]]]></http:query-params>
+                </http:request>
+                <set-payload doc:name="Secondary result"
+                             value='#[output application/java --- { carrier: "secondary", node: payload.node, rate: payload.rate, currency: payload.currency, estimated: false }]'/>
+            </route>
+            <route>
+                <set-payload doc:name="Static estimate"
+                             value="#[output application/java --- { carrier: 'fallback', node: null, rate: vars.request.weightKg * (p('fallback.ratePerKg') as Number), currency: p('fallback.currency'), estimated: true }]"/>
+            </route>
+        </first-successful>
+
+        <set-payload doc:name="JSON" value="#[output application/json --- payload]"/>
+    </flow>
+
+    <!--
+        Circuit breaker around the primary carrier.
+          CLOSED: calls go through; each failure is counted.
+          OPEN:   calls fail at once with APP:CIRCUIT_OPEN until the cooldown ends.
+          After the cooldown one call is let through (half-open): success closes
+          the circuit, failure opens it again for another cooldown.
+    -->
+    <sub-flow name="primary-with-breaker">
+        <os:retrieve doc:name="Breaker state" key="primary" objectStore="breaker_store" target="breaker">
+            <os:default-value><![CDATA[#[{ state: "CLOSED", failures: 0, openedAt: 0 }]]]></os:default-value>
+        </os:retrieve>
+        <set-variable doc:name="nowMs" variableName="nowMs" value="#[now() as Number {unit: 'milliseconds'}]"/>
+
+        <choice doc:name="Circuit open?">
+            <when expression="#[vars.breaker.state == 'OPEN' and vars.nowMs &lt; (vars.breaker.openedAt + (p('breaker.cooldownMs') as Number))]">
+                <raise-error doc:name="Fail fast" type="APP:CIRCUIT_OPEN" description="Primary carrier circuit is open"/>
+            </when>
+        </choice>
+
+        <try doc:name="Call primary">
+            <round-robin doc:name="Node A or B">
+                <route>
+                    <http:request doc:name="Primary node A" method="GET" config-ref="PRIMARY_A_API"
+                                  path="/rates" responseTimeout="${carriers.timeoutMs}">
+                        <http:query-params><![CDATA[#[vars.carrierQuery]]]></http:query-params>
+                    </http:request>
+                </route>
+                <route>
+                    <http:request doc:name="Primary node B" method="GET" config-ref="PRIMARY_B_API"
+                                  path="/rates" responseTimeout="${carriers.timeoutMs}">
+                        <http:query-params><![CDATA[#[vars.carrierQuery]]]></http:query-params>
+                    </http:request>
+                </route>
+            </round-robin>
+            <os:store doc:name="Close circuit" key="primary" objectStore="breaker_store">
+                <os:value><![CDATA[#[{ state: "CLOSED", failures: 0, openedAt: 0 }]]]></os:value>
+            </os:store>
+            <set-payload doc:name="Primary result"
+                         value='#[output application/java --- { carrier: "primary", node: payload.node, rate: payload.rate, currency: payload.currency, estimated: false }]'/>
+            <error-handler>
+                <on-error-propagate doc:name="Count the failure" type="ANY">
+                    <ee:transform doc:name="Next breaker state">
+                        <ee:variables>
+                            <ee:set-variable variableName="nextBreaker"><![CDATA[%dw 2.0
+output application/java
+var failures = (vars.breaker.failures default 0) + 1
+---
+if (failures >= (p('breaker.failureThreshold') as Number))
+    { state: "OPEN", failures: failures, openedAt: vars.nowMs }
+else
+    { state: "CLOSED", failures: failures, openedAt: 0 }]]></ee:set-variable>
+                        </ee:variables>
+                    </ee:transform>
+                    <os:store doc:name="Save breaker state" key="primary" objectStore="breaker_store">
+                        <os:value><![CDATA[#[vars.nextBreaker]]]></os:value>
+                    </os:store>
+                    <logger doc:name="Log" level="WARN"
+                            message="#['Primary carrier failed (' ++ (vars.nextBreaker.failures as String) ++ ' in a row). Circuit is ' ++ vars.nextBreaker.state]"/>
+                </on-error-propagate>
+            </error-handler>
+        </try>
+    </sub-flow>
+
+    <!-- Ops helpers: inspect and reset the breaker. -->
+    <flow name="breaker-status-flow">
+        <http:listener doc:name="GET /ops/breaker" config-ref="HTTP_Listener_config" path="/ops/breaker" allowedMethods="GET"/>
+        <os:retrieve key="primary" objectStore="breaker_store">
+            <os:default-value><![CDATA[#[{ state: "CLOSED", failures: 0, openedAt: 0 }]]]></os:default-value>
+        </os:retrieve>
+        <set-payload value="#[output application/json --- payload]"/>
+    </flow>
+
+    <flow name="breaker-reset-flow">
+        <http:listener doc:name="POST /ops/breaker/reset" config-ref="HTTP_Listener_config" path="/ops/breaker/reset" allowedMethods="POST"/>
+        <os:store key="primary" objectStore="breaker_store">
+            <os:value><![CDATA[#[{ state: "CLOSED", failures: 0, openedAt: 0 }]]]></os:value>
+        </os:store>
+        <set-payload value='#[output application/json --- { state: "CLOSED" }]'/>
+    </flow>
+</mule>

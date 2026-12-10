@@ -1,0 +1,72 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<mule xmlns="http://www.mulesoft.org/schema/mule/core"
+      xmlns:munit="http://www.mulesoft.org/schema/mule/munit"
+      xmlns:munit-tools="http://www.mulesoft.org/schema/mule/munit-tools"
+      xmlns:os="http://www.mulesoft.org/schema/mule/os"
+      xmlns:doc="http://www.mulesoft.org/schema/mule/documentation"
+      xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+      xsi:schemaLocation="
+        http://www.mulesoft.org/schema/mule/core http://www.mulesoft.org/schema/mule/core/current/mule.xsd
+        http://www.mulesoft.org/schema/mule/munit http://www.mulesoft.org/schema/mule/munit/current/mule-munit.xsd
+        http://www.mulesoft.org/schema/mule/munit-tools http://www.mulesoft.org/schema/mule/munit-tools/current/mule-munit-tools.xsd
+        http://www.mulesoft.org/schema/mule/os http://www.mulesoft.org/schema/mule/os/current/mule-os.xsd">
+
+    <munit:config name="saga-checkout-test-suite.xml"/>
+
+    <munit:test name="all-steps-succeed">
+        <munit:enable-flow-sources>
+            <munit:enable-flow-source value="mock-reserve-flow"/>
+            <munit:enable-flow-source value="mock-charge-flow"/>
+            <munit:enable-flow-source value="mock-ship-flow"/>
+        </munit:enable-flow-sources>
+        <munit:execution>
+            <set-payload value='#[output application/json --- { orderId: "SO-" ++ uuid(), sku: "KB-01", qty: 1, amount: 4599, address: { country: "IN" } }]' mimeType="application/json"/>
+            <flow-ref name="checkout-saga-flow"/>
+        </munit:execution>
+        <munit:validation>
+            <munit-tools:assert-that expression="#[payload.status]" is="#[MunitTools::equalTo('CONFIRMED')]"/>
+            <munit-tools:assert-that expression="#[payload.shipmentId]" is="#[MunitTools::startsWith('SHP-')]"/>
+        </munit:validation>
+    </munit:test>
+
+    <munit:test name="declined-payment-releases-the-stock">
+        <munit:enable-flow-sources>
+            <munit:enable-flow-source value="mock-reserve-flow"/>
+            <munit:enable-flow-source value="mock-release-flow"/>
+            <munit:enable-flow-source value="mock-charge-flow"/>
+        </munit:enable-flow-sources>
+        <munit:execution>
+            <set-payload value='#[output application/json --- { orderId: "SO-" ++ uuid(), sku: "TV-55", qty: 1, amount: 89999, address: { country: "IN" } }]' mimeType="application/json"/>
+            <flow-ref name="checkout-saga-flow"/>
+            <os:retrieve key="#[payload.reservationId]" objectStore="mock_reservations_store" target="reservation"/>
+        </munit:execution>
+        <munit:validation>
+            <munit-tools:assert-that expression="#[vars.httpStatus]" is="#[MunitTools::equalTo(409)]"/>
+            <munit-tools:assert-that expression="#[payload.failedStep]" is="#[MunitTools::equalTo('payment')]"/>
+            <munit-tools:assert-that expression="#[payload.compensated]" is="#[MunitTools::equalTo(['stock released'])]"/>
+            <munit-tools:assert-that expression="#[vars.reservation.status]" is="#[MunitTools::equalTo('RELEASED')]"/>
+        </munit:validation>
+    </munit:test>
+
+    <munit:test name="shipping-failure-refunds-and-releases">
+        <munit:enable-flow-sources>
+            <munit:enable-flow-source value="mock-reserve-flow"/>
+            <munit:enable-flow-source value="mock-release-flow"/>
+            <munit:enable-flow-source value="mock-charge-flow"/>
+            <munit:enable-flow-source value="mock-refund-flow"/>
+            <munit:enable-flow-source value="mock-ship-flow"/>
+        </munit:enable-flow-sources>
+        <munit:execution>
+            <set-payload value='#[output application/json --- { orderId: "SO-" ++ uuid(), sku: "KB-01", qty: 1, amount: 4599, address: { country: "XX" } }]' mimeType="application/json"/>
+            <flow-ref name="checkout-saga-flow"/>
+            <os:retrieve key="#[payload.reservationId]" objectStore="mock_reservations_store" target="reservation"/>
+            <os:retrieve key="#[payload.paymentId]" objectStore="mock_payments_store" target="charge"/>
+        </munit:execution>
+        <munit:validation>
+            <munit-tools:assert-that expression="#[payload.failedStep]" is="#[MunitTools::equalTo('shipping')]"/>
+            <munit-tools:assert-that expression="#[payload.compensated]" is="#[MunitTools::equalTo(['payment refunded', 'stock released'])]"/>
+            <munit-tools:assert-that expression="#[vars.charge.status]" is="#[MunitTools::equalTo('REFUNDED')]"/>
+            <munit-tools:assert-that expression="#[vars.reservation.status]" is="#[MunitTools::equalTo('RELEASED')]"/>
+        </munit:validation>
+    </munit:test>
+</mule>

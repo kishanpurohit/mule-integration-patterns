@@ -1,0 +1,80 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<mule xmlns="http://www.mulesoft.org/schema/mule/core"
+      xmlns:http="http://www.mulesoft.org/schema/mule/http"
+      xmlns:os="http://www.mulesoft.org/schema/mule/os"
+      xmlns:doc="http://www.mulesoft.org/schema/mule/documentation"
+      xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+      xsi:schemaLocation="
+        http://www.mulesoft.org/schema/mule/core http://www.mulesoft.org/schema/mule/core/current/mule.xsd
+        http://www.mulesoft.org/schema/mule/http http://www.mulesoft.org/schema/mule/http/current/mule-http.xsd
+        http://www.mulesoft.org/schema/mule/os http://www.mulesoft.org/schema/mule/os/current/mule-os.xsd">
+
+    <!--
+        Stand-ins for three services, each with its own state:
+          - payments over 50000 are declined (400)
+          - shipping to country "XX" is refused (400)
+    -->
+    <os:object-store name="mock_reservations_store" persistent="false"/>
+    <os:object-store name="mock_payments_store" persistent="false"/>
+
+    <flow name="mock-reserve-flow">
+        <http:listener config-ref="HTTP_Listener_config" path="/mock/inventory/reservations" allowedMethods="POST">
+            <http:response statusCode="201"/>
+        </http:listener>
+        <set-variable variableName="id" value="#['RSV-' ++ (uuid()[0 to 7])]"/>
+        <os:store key="#[vars.id]" objectStore="mock_reservations_store">
+            <os:value><![CDATA[#[{ sku: payload.sku, qty: payload.qty, status: "RESERVED" }]]]></os:value>
+        </os:store>
+        <set-payload value='#[output application/json --- { reservationId: vars.id }]'/>
+    </flow>
+
+    <flow name="mock-release-flow">
+        <http:listener config-ref="HTTP_Listener_config" path="/mock/inventory/reservations/{id}" allowedMethods="DELETE"/>
+        <os:store key="#[attributes.uriParams.id]" objectStore="mock_reservations_store">
+            <os:value><![CDATA[#[{ status: "RELEASED" }]]]></os:value>
+        </os:store>
+        <set-payload value='#[output application/json --- { status: "RELEASED" }]'/>
+    </flow>
+
+    <flow name="mock-charge-flow">
+        <http:listener config-ref="HTTP_Listener_config" path="/mock/payments/charges" allowedMethods="POST">
+            <http:response statusCode="#[vars.status default 201]"/>
+        </http:listener>
+        <choice>
+            <when expression="#[(payload.amount default 0) &gt; 50000]">
+                <set-variable variableName="status" value="#[400]"/>
+                <set-payload value='#[output application/json --- { error: "card declined" }]'/>
+            </when>
+            <otherwise>
+                <set-variable variableName="id" value="#['PAY-' ++ (uuid()[0 to 7])]"/>
+                <os:store key="#[vars.id]" objectStore="mock_payments_store">
+                    <os:value><![CDATA[#[{ amount: payload.amount, status: "CHARGED" }]]]></os:value>
+                </os:store>
+                <set-payload value='#[output application/json --- { paymentId: vars.id }]'/>
+            </otherwise>
+        </choice>
+    </flow>
+
+    <flow name="mock-refund-flow">
+        <http:listener config-ref="HTTP_Listener_config" path="/mock/payments/charges/{id}/refund" allowedMethods="POST"/>
+        <os:store key="#[attributes.uriParams.id]" objectStore="mock_payments_store">
+            <os:value><![CDATA[#[{ status: "REFUNDED" }]]]></os:value>
+        </os:store>
+        <set-payload value='#[output application/json --- { status: "REFUNDED" }]'/>
+    </flow>
+
+    <flow name="mock-ship-flow">
+        <http:listener config-ref="HTTP_Listener_config" path="/mock/shipping/shipments" allowedMethods="POST">
+            <http:response statusCode="#[vars.status default 201]"/>
+        </http:listener>
+        <choice>
+            <when expression="#[(payload.address.country default '') == 'XX']">
+                <set-variable variableName="status" value="#[400]"/>
+                <set-payload value='#[output application/json --- { error: "address not serviceable" }]'/>
+            </when>
+            <otherwise>
+                <set-payload value='#[output application/json --- { shipmentId: "SHP-" ++ (uuid()[0 to 7]) }]'/>
+            </otherwise>
+        </choice>
+    </flow>
+</mule>

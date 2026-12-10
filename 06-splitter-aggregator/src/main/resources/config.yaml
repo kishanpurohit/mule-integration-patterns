@@ -1,0 +1,13 @@
+http:
+  port: "8086"
+
+# The pricing system is a mock flow in price-updates.xml so the app runs on its own.
+pricing:
+  host: "localhost"
+  port: "8086"
+  basePath: "/mock/prices"
+  # How many items are sent to the pricing system at the same time.
+  maxConcurrency: "4"
+  itemTimeoutMs: "5000"
+  # Simulated latency of the mock pricing system per item.
+  mockDelayMs: "200"

@@ -1,0 +1,176 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<mule xmlns="http://www.mulesoft.org/schema/mule/core"
+      xmlns:http="http://www.mulesoft.org/schema/mule/http"
+      xmlns:os="http://www.mulesoft.org/schema/mule/os"
+      xmlns:ee="http://www.mulesoft.org/schema/mule/ee/core"
+      xmlns:doc="http://www.mulesoft.org/schema/mule/documentation"
+      xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+      xsi:schemaLocation="
+        http://www.mulesoft.org/schema/mule/core http://www.mulesoft.org/schema/mule/core/current/mule.xsd
+        http://www.mulesoft.org/schema/mule/http http://www.mulesoft.org/schema/mule/http/current/mule-http.xsd
+        http://www.mulesoft.org/schema/mule/os http://www.mulesoft.org/schema/mule/os/current/mule-os.xsd
+        http://www.mulesoft.org/schema/mule/ee/core http://www.mulesoft.org/schema/mule/ee/core/current/mule-ee.xsd">
+
+    <configuration-properties doc:name="Configuration properties" file="config.yaml"/>
+
+    <http:listener-config name="HTTP_Listener_config" doc:name="HTTP Listener config">
+        <http:listener-connection host="0.0.0.0" port="${http.port}"/>
+    </http:listener-config>
+
+    <http:request-config name="INVENTORY_API" doc:name="Inventory API" basePath="/mock/inventory">
+        <http:request-connection host="${services.host}" port="${services.port}"/>
+    </http:request-config>
+    <http:request-config name="PAYMENT_API" doc:name="Payment API" basePath="/mock/payments">
+        <http:request-connection host="${services.host}" port="${services.port}"/>
+    </http:request-config>
+    <http:request-config name="SHIPPING_API" doc:name="Shipping API" basePath="/mock/shipping">
+        <http:request-connection host="${services.host}" port="${services.port}"/>
+    </http:request-config>
+
+    <!-- Outcome per order, and undo steps that failed even after retries (for manual follow-up). -->
+    <os:object-store name="saga_log_store" doc:name="Saga log" persistent="true"/>
+    <os:object-store name="compensation_failures_store" doc:name="Compensation failures" persistent="true"/>
+
+    <!--
+        POST /checkout   { orderId, sku, qty, amount, address: { country } }
+
+        Three systems, three databases, no shared transaction. Each step that
+        succeeds records what it created (reservationId, paymentId). If a later
+        step fails, the error handler runs the compensating actions in reverse
+        order: refund the payment, then release the stock.
+    -->
+    <flow name="checkout-saga-flow">
+        <http:listener doc:name="POST /checkout" config-ref="HTTP_Listener_config"
+                       path="/checkout" allowedMethods="POST">
+            <http:response statusCode="#[vars.httpStatus default 201]"/>
+            <http:error-response statusCode="#[vars.httpStatus default 500]">
+                <http:body><![CDATA[#[payload]]]></http:body>
+            </http:error-response>
+        </http:listener>
+
+        <set-variable doc:name="order" variableName="order" value="#[payload]"/>
+
+        <!-- Step 1: reserve stock -->
+        <set-variable doc:name="step = inventory" variableName="step" value="inventory"/>
+        <http:request doc:name="Reserve stock" method="POST" config-ref="INVENTORY_API" path="/reservations" target="reservation">
+            <http:body><![CDATA[#[output application/json --- { orderId: vars.order.orderId, sku: vars.order.sku, qty: vars.order.qty }]]]></http:body>
+        </http:request>
+        <set-variable doc:name="reservationId" variableName="reservationId" value="#[vars.reservation.reservationId]"/>
+
+        <!-- Step 2: charge the customer -->
+        <set-variable doc:name="step = payment" variableName="step" value="payment"/>
+        <http:request doc:name="Charge payment" method="POST" config-ref="PAYMENT_API" path="/charges" target="payment">
+            <http:body><![CDATA[#[output application/json --- { orderId: vars.order.orderId, amount: vars.order.amount }]]]></http:body>
+        </http:request>
+        <set-variable doc:name="paymentId" variableName="paymentId" value="#[vars.payment.paymentId]"/>
+
+        <!-- Step 3: book the shipment -->
+        <set-variable doc:name="step = shipping" variableName="step" value="shipping"/>
+        <http:request doc:name="Book shipment" method="POST" config-ref="SHIPPING_API" path="/shipments" target="shipment">
+            <http:body><![CDATA[#[output application/json --- { orderId: vars.order.orderId, address: vars.order.address }]]]></http:body>
+        </http:request>
+
+        <os:store doc:name="Log CONFIRMED" key="#[vars.order.orderId]" objectStore="saga_log_store">
+            <os:value><![CDATA[#[{ status: "CONFIRMED", at: now() as String }]]]></os:value>
+        </os:store>
+        <ee:transform doc:name="Confirmed">
+            <ee:message>
+                <ee:set-payload><![CDATA[%dw 2.0
+output application/json
+---
+{
+    status: "CONFIRMED",
+    orderId: vars.order.orderId,
+    reservationId: vars.reservationId,
+    paymentId: vars.paymentId,
+    shipmentId: vars.shipment.shipmentId
+}]]></ee:set-payload>
+            </ee:message>
+        </ee:transform>
+
+        <error-handler>
+            <on-error-continue doc:name="Compensate" type="ANY">
+                <set-variable doc:name="reason" variableName="reason"
+                              value="#[error.errorType.namespace ++ ':' ++ error.errorType.identifier]"/>
+                <logger doc:name="Log" level="WARN"
+                        message="#['Checkout ' ++ (vars.order.orderId default '?') ++ ' failed at ' ++ vars.step ++ ' (' ++ vars.reason ++ '). Compensating.']"/>
+                <flow-ref doc:name="Undo completed steps" name="compensate"/>
+                <os:store doc:name="Log CANCELLED" key="#[vars.order.orderId default 'unknown']" objectStore="saga_log_store">
+                    <os:value><![CDATA[#[{ status: "CANCELLED", failedStep: vars.step, compensated: vars.compensated, at: now() as String }]]]></os:value>
+                </os:store>
+                <set-variable doc:name="409" variableName="httpStatus" value="#[409]"/>
+                <ee:transform doc:name="Cancelled">
+                    <ee:message>
+                        <ee:set-payload><![CDATA[%dw 2.0
+output application/json
+---
+{
+    status: "CANCELLED",
+    orderId: vars.order.orderId default null,
+    failedStep: vars.step,
+    reason: vars.reason,
+    compensated: vars.compensated,
+    reservationId: vars.reservationId default null,
+    paymentId: vars.paymentId default null
+}]]></ee:set-payload>
+                    </ee:message>
+                </ee:transform>
+            </on-error-continue>
+        </error-handler>
+    </flow>
+
+    <!-- Undo in reverse order of the steps that completed. -->
+    <sub-flow name="compensate">
+        <set-variable doc:name="compensated = []" variableName="compensated" value="#[[]]"/>
+        <choice doc:name="Was payment taken?">
+            <when expression="#[vars.paymentId != null]">
+                <flow-ref doc:name="Refund" name="refund-payment"/>
+            </when>
+        </choice>
+        <choice doc:name="Was stock reserved?">
+            <when expression="#[vars.reservationId != null]">
+                <flow-ref doc:name="Release" name="release-reservation"/>
+            </when>
+        </choice>
+    </sub-flow>
+
+    <sub-flow name="refund-payment">
+        <try doc:name="Refund">
+            <until-successful doc:name="Retry refund" maxRetries="${compensation.maxRetries}"
+                              millisBetweenRetries="${compensation.retryIntervalMs}">
+                <http:request doc:name="POST refund" method="POST" config-ref="PAYMENT_API" path="/charges/{id}/refund">
+                    <http:uri-params><![CDATA[#[{ id: vars.paymentId }]]]></http:uri-params>
+                </http:request>
+            </until-successful>
+            <set-variable doc:name="Record" variableName="compensated" value="#[vars.compensated ++ ['payment refunded']]"/>
+            <error-handler>
+                <on-error-continue doc:name="Refund failed" type="ANY">
+                    <os:store doc:name="Needs a person" key="#[vars.order.orderId ++ '-refund']" objectStore="compensation_failures_store">
+                        <os:value><![CDATA[#[{ paymentId: vars.paymentId, at: now() as String }]]]></os:value>
+                    </os:store>
+                    <set-variable doc:name="Record" variableName="compensated" value="#[vars.compensated ++ ['payment refund FAILED: queued for manual follow-up']]"/>
+                </on-error-continue>
+            </error-handler>
+        </try>
+    </sub-flow>
+
+    <sub-flow name="release-reservation">
+        <try doc:name="Release">
+            <until-successful doc:name="Retry release" maxRetries="${compensation.maxRetries}"
+                              millisBetweenRetries="${compensation.retryIntervalMs}">
+                <http:request doc:name="DELETE reservation" method="DELETE" config-ref="INVENTORY_API" path="/reservations/{id}">
+                    <http:uri-params><![CDATA[#[{ id: vars.reservationId }]]]></http:uri-params>
+                </http:request>
+            </until-successful>
+            <set-variable doc:name="Record" variableName="compensated" value="#[vars.compensated ++ ['stock released']]"/>
+            <error-handler>
+                <on-error-continue doc:name="Release failed" type="ANY">
+                    <os:store doc:name="Needs a person" key="#[vars.order.orderId ++ '-release']" objectStore="compensation_failures_store">
+                        <os:value><![CDATA[#[{ reservationId: vars.reservationId, at: now() as String }]]]></os:value>
+                    </os:store>
+                    <set-variable doc:name="Record" variableName="compensated" value="#[vars.compensated ++ ['stock release FAILED: queued for manual follow-up']]"/>
+                </on-error-continue>
+            </error-handler>
+        </try>
+    </sub-flow>
+</mule>

@@ -1,0 +1,78 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<mule xmlns="http://www.mulesoft.org/schema/mule/core"
+      xmlns:munit="http://www.mulesoft.org/schema/mule/munit"
+      xmlns:munit-tools="http://www.mulesoft.org/schema/mule/munit-tools"
+      xmlns:os="http://www.mulesoft.org/schema/mule/os"
+      xmlns:doc="http://www.mulesoft.org/schema/mule/documentation"
+      xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+      xsi:schemaLocation="
+        http://www.mulesoft.org/schema/mule/core http://www.mulesoft.org/schema/mule/core/current/mule.xsd
+        http://www.mulesoft.org/schema/mule/munit http://www.mulesoft.org/schema/mule/munit/current/mule-munit.xsd
+        http://www.mulesoft.org/schema/mule/munit-tools http://www.mulesoft.org/schema/mule/munit-tools/current/mule-munit-tools.xsd
+        http://www.mulesoft.org/schema/mule/os http://www.mulesoft.org/schema/mule/os/current/mule-os.xsd">
+
+    <munit:config name="fx-rates-test-suite.xml"/>
+
+    <munit:test name="second-call-is-served-from-cache">
+        <munit:enable-flow-sources>
+            <munit:enable-flow-source value="mock-rates-flow"/>
+        </munit:enable-flow-sources>
+        <munit:execution>
+            <flow-ref name="invalidate-all-fx-rates-flow"/>
+            <munit:set-event cloneOriginalEvent="true">
+                <munit:attributes value="#[{ uriParams: { base: 'usd', quote: 'inr' } }]"/>
+            </munit:set-event>
+            <flow-ref name="get-fx-rate-flow"/>
+            <set-variable variableName="first" value="#[payload]"/>
+            <munit:set-event cloneOriginalEvent="true">
+                <munit:attributes value="#[{ uriParams: { base: 'USD', quote: 'INR' } }]"/>
+            </munit:set-event>
+            <flow-ref name="get-fx-rate-flow"/>
+            <os:retrieve key="USD-INR" objectStore="mock_provider_calls_store" target="calls"/>
+        </munit:execution>
+        <munit:validation>
+            <munit-tools:assert-that expression="#[payload.rate]" is="#[MunitTools::equalTo(84.21)]"/>
+            <munit-tools:assert-that expression="#[payload.asOf]" is="#[MunitTools::equalTo(vars.first.asOf)]"/>
+            <munit-tools:assert-that expression="#[vars.calls]" is="#[MunitTools::equalTo(1)]"/>
+        </munit:validation>
+    </munit:test>
+
+    <munit:test name="invalidating-a-pair-forces-a-fresh-call">
+        <munit:enable-flow-sources>
+            <munit:enable-flow-source value="mock-rates-flow"/>
+        </munit:enable-flow-sources>
+        <munit:execution>
+            <flow-ref name="invalidate-all-fx-rates-flow"/>
+            <set-variable variableName="eurInr" value="#[{ uriParams: { base: 'EUR', quote: 'INR' } }]"/>
+            <munit:set-event cloneOriginalEvent="true">
+                <munit:attributes value="#[vars.eurInr]"/>
+            </munit:set-event>
+            <flow-ref name="get-fx-rate-flow"/>
+            <os:retrieve key="EUR-INR" objectStore="mock_provider_calls_store" target="before"/>
+            <flow-ref name="invalidate-fx-rate-flow"/>
+            <munit:set-event cloneOriginalEvent="true">
+                <munit:attributes value="#[vars.eurInr]"/>
+            </munit:set-event>
+            <flow-ref name="get-fx-rate-flow"/>
+            <os:retrieve key="EUR-INR" objectStore="mock_provider_calls_store" target="after"/>
+        </munit:execution>
+        <munit:validation>
+            <munit-tools:assert-that expression="#[vars.after - vars.before]" is="#[MunitTools::equalTo(1)]"/>
+        </munit:validation>
+    </munit:test>
+
+    <munit:test name="unknown-pair-is-404-and-not-cached">
+        <munit:enable-flow-sources>
+            <munit:enable-flow-source value="mock-rates-flow"/>
+        </munit:enable-flow-sources>
+        <munit:execution>
+            <munit:set-event>
+                <munit:attributes value="#[{ uriParams: { base: 'XYZ', quote: 'INR' } }]"/>
+            </munit:set-event>
+            <flow-ref name="get-fx-rate-flow"/>
+        </munit:execution>
+        <munit:validation>
+            <munit-tools:assert-that expression="#[vars.httpStatus]" is="#[MunitTools::equalTo(404)]"/>
+        </munit:validation>
+    </munit:test>
+</mule>

@@ -1,0 +1,16 @@
+http:
+  port: "8085"
+
+# Both backends are mock flows in mock-backends.xml so the app runs on its own.
+customer:
+  host: "localhost"
+  port: "8085"
+  basePath: "/mock/customers"
+fulfilment:
+  host: "localhost"
+  port: "8085"
+  basePath: "/mock/dc"
+
+routing:
+  # Countries served by the EU distribution centre.
+  euCountries: "DE,FR,NL,ES,IT,BE,IE"

@@ -1,0 +1,59 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<mule xmlns="http://www.mulesoft.org/schema/mule/core"
+      xmlns:munit="http://www.mulesoft.org/schema/mule/munit"
+      xmlns:munit-tools="http://www.mulesoft.org/schema/mule/munit-tools"
+      xmlns:doc="http://www.mulesoft.org/schema/mule/documentation"
+      xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+      xsi:schemaLocation="
+        http://www.mulesoft.org/schema/mule/core http://www.mulesoft.org/schema/mule/core/current/mule.xsd
+        http://www.mulesoft.org/schema/mule/munit http://www.mulesoft.org/schema/mule/munit/current/mule-munit.xsd
+        http://www.mulesoft.org/schema/mule/munit-tools http://www.mulesoft.org/schema/mule/munit-tools/current/mule-munit-tools.xsd">
+
+    <munit:config name="price-updates-test-suite.xml"/>
+
+    <munit:test name="parallel-updates-every-item">
+        <munit:enable-flow-sources>
+            <munit:enable-flow-source value="mock-pricing-flow"/>
+        </munit:enable-flow-sources>
+        <munit:execution>
+            <set-payload value='#[output application/json --- { items: (1 to 8) map { sku: "SKU-" ++ ($ as String), price: 100 * $, currency: "INR" } }]' mimeType="application/json"/>
+            <flow-ref name="bulk-price-update-parallel-flow"/>
+        </munit:execution>
+        <munit:validation>
+            <munit-tools:assert-that expression="#[payload.total]" is="#[MunitTools::equalTo(8)]"/>
+            <munit-tools:assert-that expression="#[payload.updated]" is="#[MunitTools::equalTo(8)]"/>
+            <munit-tools:assert-that expression="#[sizeOf(payload.failed)]" is="#[MunitTools::equalTo(0)]"/>
+        </munit:validation>
+    </munit:test>
+
+    <munit:test name="parallel-reports-item-failures-without-failing-the-batch">
+        <munit:enable-flow-sources>
+            <munit:enable-flow-source value="mock-pricing-flow"/>
+        </munit:enable-flow-sources>
+        <munit:execution>
+            <set-payload value='#[output application/json --- { items: ((1 to 6) map { sku: "SKU-" ++ ($ as String), price: 50 }) ++ [ { sku: "UNKNOWN-1", price: 10 }, { sku: "SKU-ZERO", price: 0 } ] }]' mimeType="application/json"/>
+            <flow-ref name="bulk-price-update-parallel-flow"/>
+        </munit:execution>
+        <munit:validation>
+            <munit-tools:assert-that expression="#[payload.updated]" is="#[MunitTools::equalTo(6)]"/>
+            <munit-tools:assert-that expression="#[sizeOf(payload.failed)]" is="#[MunitTools::equalTo(2)]"/>
+            <munit-tools:assert-that expression="#[(payload.failed filter ($.sku == 'UNKNOWN-1'))[0].reason]" is="#[MunitTools::equalTo('HTTP:NOT_FOUND')]"/>
+            <munit-tools:assert-that expression="#[(payload.failed filter ($.sku == 'SKU-ZERO'))[0].reason]" is="#[MunitTools::equalTo('APP:INVALID_PRICE')]"/>
+        </munit:validation>
+    </munit:test>
+
+    <munit:test name="sequential-gives-the-same-result">
+        <munit:enable-flow-sources>
+            <munit:enable-flow-source value="mock-pricing-flow"/>
+        </munit:enable-flow-sources>
+        <munit:execution>
+            <set-payload value='#[output application/json --- { items: ((1 to 6) map { sku: "SKU-" ++ ($ as String), price: 50 }) ++ [ { sku: "UNKNOWN-1", price: 10 }, { sku: "SKU-ZERO", price: 0 } ] }]' mimeType="application/json"/>
+            <flow-ref name="bulk-price-update-sequential-flow"/>
+        </munit:execution>
+        <munit:validation>
+            <munit-tools:assert-that expression="#[payload.mode]" is="#[MunitTools::equalTo('sequential')]"/>
+            <munit-tools:assert-that expression="#[payload.updated]" is="#[MunitTools::equalTo(6)]"/>
+            <munit-tools:assert-that expression="#[sizeOf(payload.failed)]" is="#[MunitTools::equalTo(2)]"/>
+        </munit:validation>
+    </munit:test>
+</mule>
