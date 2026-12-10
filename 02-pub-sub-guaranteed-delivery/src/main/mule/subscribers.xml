@@ -1,0 +1,74 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<mule xmlns="http://www.mulesoft.org/schema/mule/core"
+      xmlns:anypoint-mq="http://www.mulesoft.org/schema/mule/anypoint-mq"
+      xmlns:doc="http://www.mulesoft.org/schema/mule/documentation"
+      xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+      xsi:schemaLocation="
+        http://www.mulesoft.org/schema/mule/core http://www.mulesoft.org/schema/mule/core/current/mule.xsd
+        http://www.mulesoft.org/schema/mule/anypoint-mq http://www.mulesoft.org/schema/mule/anypoint-mq/current/mule-anypoint-mq.xsd">
+
+    <!--
+        Three independent consumers of the same event. In production each would
+        usually be its own app, owned by its own team; they share one project
+        here so the example is easy to run.
+
+        All subscribers use the default AUTO acknowledgement mode:
+          - the flow finishes without an error  -> the message is acknowledged
+          - an error propagates out of the flow  -> the message goes back to the queue
+
+        So a consumer that fails must let the error propagate. Catching it with
+        On Error Continue would acknowledge, and the message would be lost.
+        After the queue's "delivery attempts before reroute" limit, Anypoint MQ
+        moves the message to the dead-letter queue.
+
+        Delivery is at least once, so consumers that write data should also
+        de-duplicate on the message ID (see pattern 03 in this repo).
+    -->
+
+    <flow name="billing-subscriber-flow">
+        <anypoint-mq:subscriber doc:name="billing-q" config-ref="Anypoint_MQ_Config"
+                                destination="${mq.queues.billing}"/>
+        <set-variable doc:name="orderId" variableName="orderId" value="#[payload.order.orderId]"/>
+        <logger doc:name="Create invoice" level="INFO"
+                message="#['[billing] Invoice created for order ' ++ vars.orderId ++ ', total ' ++ ((payload.order.total default 0) as String)]"/>
+    </flow>
+
+    <flow name="inventory-subscriber-flow">
+        <anypoint-mq:subscriber doc:name="inventory-q" config-ref="Anypoint_MQ_Config"
+                                destination="${mq.queues.inventory}"/>
+        <set-variable doc:name="orderId" variableName="orderId" value="#[payload.order.orderId]"/>
+        <logger doc:name="Reserve stock" level="INFO"
+                message="#['[inventory] Reserved ' ++ (sizeOf(payload.order.items default []) as String) ++ ' lines for order ' ++ vars.orderId]"/>
+    </flow>
+
+    <flow name="notifications-subscriber-flow">
+        <anypoint-mq:subscriber doc:name="notifications-q" config-ref="Anypoint_MQ_Config"
+                                destination="${mq.queues.notifications}"/>
+        <set-variable doc:name="orderId" variableName="orderId" value="#[payload.order.orderId]"/>
+        <choice doc:name="Can we email the customer?">
+            <when expression="#[isEmpty(payload.order.customer.email default '')]">
+                <raise-error doc:name="No recipient" type="APP:INVALID_RECIPIENT"
+                             description="Order has no customer email."/>
+            </when>
+            <otherwise>
+                <logger doc:name="Send confirmation" level="INFO"
+                        message="#['[notifications] Confirmation sent to ' ++ payload.order.customer.email ++ ' for order ' ++ vars.orderId]"/>
+            </otherwise>
+        </choice>
+        <error-handler>
+            <!-- Propagate, so AUTO mode does not acknowledge and the broker redelivers. -->
+            <on-error-propagate doc:name="Let the broker redeliver" type="ANY">
+                <logger doc:name="Log failure" level="WARN"
+                        message="#['[notifications] Failed for order ' ++ (vars.orderId default '?') ++ ': ' ++ error.description ++ '. Message returns to the queue.']"/>
+            </on-error-propagate>
+        </error-handler>
+    </flow>
+
+    <!-- Messages that failed every delivery attempt land here. -->
+    <flow name="dead-letter-monitor-flow">
+        <anypoint-mq:subscriber doc:name="order-events-dlq" config-ref="Anypoint_MQ_Config"
+                                destination="${mq.queues.deadLetter}"/>
+        <logger doc:name="Alert" level="ERROR"
+                message="#['[dead-letter] ' ++ (payload.'type' default 'unknown') ++ ' ' ++ (payload.eventId default '?') ++ ' for order ' ++ (payload.order.orderId default '?') ++ ' needs attention.']"/>
+    </flow>
+</mule>

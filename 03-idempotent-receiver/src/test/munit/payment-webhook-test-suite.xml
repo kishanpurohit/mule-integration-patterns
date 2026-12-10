@@ -1,0 +1,123 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<mule xmlns="http://www.mulesoft.org/schema/mule/core"
+      xmlns:munit="http://www.mulesoft.org/schema/mule/munit"
+      xmlns:munit-tools="http://www.mulesoft.org/schema/mule/munit-tools"
+      xmlns:os="http://www.mulesoft.org/schema/mule/os"
+      xmlns:doc="http://www.mulesoft.org/schema/mule/documentation"
+      xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+      xsi:schemaLocation="
+        http://www.mulesoft.org/schema/mule/core http://www.mulesoft.org/schema/mule/core/current/mule.xsd
+        http://www.mulesoft.org/schema/mule/munit http://www.mulesoft.org/schema/mule/munit/current/mule-munit.xsd
+        http://www.mulesoft.org/schema/mule/munit-tools http://www.mulesoft.org/schema/mule/munit-tools/current/mule-munit-tools.xsd
+        http://www.mulesoft.org/schema/mule/os http://www.mulesoft.org/schema/mule/os/current/mule-os.xsd">
+
+    <!--
+        Every test builds unique event and payment IDs with uuid(), because
+        processed_events_store is persistent and survives between test runs.
+        The mock ledger listener is enabled so the real HTTP calls and retries run.
+    -->
+    <munit:config name="payment-webhook-test-suite.xml"/>
+
+    <munit:test name="processes-a-new-event" description="A first delivery is processed and recorded in the ledger">
+        <munit:enable-flow-sources>
+            <munit:enable-flow-source value="mock-ledger-flow"/>
+        </munit:enable-flow-sources>
+        <munit:execution>
+            <set-variable variableName="testPaymentId" value="#['PAY-' ++ uuid()]"/>
+            <set-payload value='#[output application/json --- { eventId: "EVT-" ++ uuid(), type: "payment.succeeded", paymentId: vars.testPaymentId, orderId: "SO-1001", amount: 4599.00, currency: "INR" }]' mimeType="application/json"/>
+            <flow-ref doc:name="Webhook" name="payment-webhook-flow"/>
+        </munit:execution>
+        <munit:validation>
+            <munit-tools:assert-that doc:name="HTTP 200" expression="#[vars.httpStatus default 200]" is="#[MunitTools::equalTo(200)]"/>
+            <munit-tools:assert-that doc:name="Processed" expression="#[payload.status]" is="#[MunitTools::equalTo('processed')]"/>
+            <munit-tools:assert-that doc:name="Has ledger entry" expression="#[payload.ledgerEntryId]" is="#[MunitTools::startsWith('LE-')]"/>
+        </munit:validation>
+    </munit:test>
+
+    <munit:test name="duplicate-delivery-is-acknowledged-not-reprocessed"
+                description="The same event delivered twice reaches the ledger once">
+        <munit:enable-flow-sources>
+            <munit:enable-flow-source value="mock-ledger-flow"/>
+        </munit:enable-flow-sources>
+        <munit:execution>
+            <set-variable variableName="testPaymentId" value="#['PAY-' ++ uuid()]"/>
+            <set-variable variableName="event" value='#[output application/json --- { eventId: "EVT-" ++ uuid(), type: "payment.succeeded", paymentId: vars.testPaymentId, orderId: "SO-1002", amount: 1249.50, currency: "INR" }]'/>
+            <set-payload value="#[vars.event]" mimeType="application/json"/>
+            <flow-ref doc:name="First delivery" name="payment-webhook-flow"/>
+            <set-variable variableName="firstStatus" value="#[payload.status]"/>
+            <set-payload value="#[vars.event]" mimeType="application/json"/>
+            <flow-ref doc:name="Second delivery" name="payment-webhook-flow"/>
+            <os:retrieve doc:name="Ledger attempts" key="#[vars.testPaymentId]" objectStore="ledger_attempts_store" target="ledgerAttempts"/>
+        </munit:execution>
+        <munit:validation>
+            <munit-tools:assert-that doc:name="First processed" expression="#[vars.firstStatus]" is="#[MunitTools::equalTo('processed')]"/>
+            <munit-tools:assert-that doc:name="Second is duplicate" expression="#[payload.status]" is="#[MunitTools::equalTo('duplicate')]"/>
+            <munit-tools:assert-that doc:name="Second is HTTP 200" expression="#[vars.httpStatus default 200]" is="#[MunitTools::equalTo(200)]"/>
+            <munit-tools:assert-that doc:name="Ledger called once" expression="#[vars.ledgerAttempts]" is="#[MunitTools::equalTo(1)]"/>
+        </munit:validation>
+    </munit:test>
+
+    <munit:test name="transient-ledger-failures-are-retried"
+                description="Two 503s then success: the event is processed on the third attempt">
+        <munit:enable-flow-sources>
+            <munit:enable-flow-source value="mock-ledger-flow"/>
+        </munit:enable-flow-sources>
+        <munit:execution>
+            <set-variable variableName="testPaymentId" value="#['FLAKY-' ++ uuid()]"/>
+            <set-payload value='#[output application/json --- { eventId: "EVT-" ++ uuid(), type: "payment.succeeded", paymentId: vars.testPaymentId, orderId: "SO-1003", amount: 899.00, currency: "INR" }]' mimeType="application/json"/>
+            <flow-ref doc:name="Webhook" name="payment-webhook-flow"/>
+            <os:retrieve doc:name="Ledger attempts" key="#[vars.testPaymentId]" objectStore="ledger_attempts_store" target="ledgerAttempts"/>
+        </munit:execution>
+        <munit:validation>
+            <munit-tools:assert-that doc:name="Processed" expression="#[payload.status]" is="#[MunitTools::equalTo('processed')]"/>
+            <munit-tools:assert-that doc:name="Three attempts" expression="#[vars.ledgerAttempts]" is="#[MunitTools::equalTo(3)]"/>
+        </munit:validation>
+    </munit:test>
+
+    <munit:test name="outage-releases-the-claim"
+                description="Ledger down: answer 503 and forget the event so the provider's retry can process it">
+        <munit:enable-flow-sources>
+            <munit:enable-flow-source value="mock-ledger-flow"/>
+        </munit:enable-flow-sources>
+        <munit:execution>
+            <set-variable variableName="testEventId" value="#['EVT-' ++ uuid()]"/>
+            <set-payload value='#[output application/json --- { eventId: vars.testEventId, type: "payment.succeeded", paymentId: "DOWN-" ++ uuid(), orderId: "SO-1004", amount: 15999.00, currency: "INR" }]' mimeType="application/json"/>
+            <flow-ref doc:name="Webhook" name="payment-webhook-flow"/>
+            <os:contains doc:name="Claim still held?" key="#[vars.testEventId]" objectStore="processed_events_store" target="stillClaimed"/>
+        </munit:execution>
+        <munit:validation>
+            <munit-tools:assert-that doc:name="HTTP 503" expression="#[vars.httpStatus]" is="#[MunitTools::equalTo(503)]"/>
+            <munit-tools:assert-that doc:name="Retry later" expression="#[payload.status]" is="#[MunitTools::equalTo('retry_later')]"/>
+            <munit-tools:assert-that doc:name="Claim released" expression="#[vars.stillClaimed]" is="#[MunitTools::equalTo(false)]"/>
+        </munit:validation>
+    </munit:test>
+
+    <munit:test name="bad-request-is-not-retried"
+                description="A 400 from the ledger is permanent: one attempt, acknowledged as rejected">
+        <munit:enable-flow-sources>
+            <munit:enable-flow-source value="mock-ledger-flow"/>
+        </munit:enable-flow-sources>
+        <munit:execution>
+            <set-variable variableName="testPaymentId" value="#['PAY-' ++ uuid()]"/>
+            <set-payload value='#[output application/json --- { eventId: "EVT-" ++ uuid(), type: "payment.succeeded", paymentId: vars.testPaymentId, orderId: "SO-1005", amount: 0, currency: "INR" }]' mimeType="application/json"/>
+            <flow-ref doc:name="Webhook" name="payment-webhook-flow"/>
+            <os:retrieve doc:name="Ledger attempts" key="#[vars.testPaymentId]" objectStore="ledger_attempts_store" target="ledgerAttempts"/>
+        </munit:execution>
+        <munit:validation>
+            <munit-tools:assert-that doc:name="HTTP 200" expression="#[vars.httpStatus default 200]" is="#[MunitTools::equalTo(200)]"/>
+            <munit-tools:assert-that doc:name="Rejected" expression="#[payload.status]" is="#[MunitTools::equalTo('rejected')]"/>
+            <munit-tools:assert-that doc:name="One attempt" expression="#[vars.ledgerAttempts]" is="#[MunitTools::equalTo(1)]"/>
+        </munit:validation>
+    </munit:test>
+
+    <munit:test name="missing-event-id-is-a-bad-request" description="No eventId: 400, nothing stored">
+        <munit:execution>
+            <set-payload value='#[output application/json --- { type: "payment.succeeded", paymentId: "PAY-X", amount: 10 }]' mimeType="application/json"/>
+            <flow-ref doc:name="Webhook" name="payment-webhook-flow"/>
+        </munit:execution>
+        <munit:validation>
+            <munit-tools:assert-that doc:name="HTTP 400" expression="#[vars.httpStatus]" is="#[MunitTools::equalTo(400)]"/>
+            <munit-tools:assert-that doc:name="Invalid" expression="#[payload.status]" is="#[MunitTools::equalTo('invalid')]"/>
+        </munit:validation>
+    </munit:test>
+</mule>

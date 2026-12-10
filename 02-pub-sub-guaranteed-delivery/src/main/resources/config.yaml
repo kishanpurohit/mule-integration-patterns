@@ -1,0 +1,21 @@
+http:
+  port: "8084"
+
+# Anypoint MQ. Never commit real credentials: pass them when you run the app,
+# for example in Studio > Run Configurations > Arguments:
+#   -Dmq.orgId=... -Dmq.envId=... -Dmq.clientId=... -Dmq.clientSecret=...
+# System properties override the placeholder values below.
+mq:
+  region: "mq-us-east-1"
+  orgId: "set-me"
+  envId: "set-me"
+  clientId: "set-me"
+  clientSecret: "set-me"
+  # Connector 4.x URLs include the organization and environment IDs.
+  url: "https://${mq.region}.anypoint.mulesoft.com/api/v1/organizations/${mq.orgId}/environments/${mq.envId}"
+  exchange: "order-events"
+  queues:
+    billing: "billing-q"
+    inventory: "inventory-q"
+    notifications: "notifications-q"
+    deadLetter: "order-events-dlq"

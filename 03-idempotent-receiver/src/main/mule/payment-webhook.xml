@@ -1,0 +1,219 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<mule xmlns="http://www.mulesoft.org/schema/mule/core"
+      xmlns:http="http://www.mulesoft.org/schema/mule/http"
+      xmlns:os="http://www.mulesoft.org/schema/mule/os"
+      xmlns:ee="http://www.mulesoft.org/schema/mule/ee/core"
+      xmlns:doc="http://www.mulesoft.org/schema/mule/documentation"
+      xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+      xsi:schemaLocation="
+        http://www.mulesoft.org/schema/mule/core http://www.mulesoft.org/schema/mule/core/current/mule.xsd
+        http://www.mulesoft.org/schema/mule/http http://www.mulesoft.org/schema/mule/http/current/mule-http.xsd
+        http://www.mulesoft.org/schema/mule/os http://www.mulesoft.org/schema/mule/os/current/mule-os.xsd
+        http://www.mulesoft.org/schema/mule/ee/core http://www.mulesoft.org/schema/mule/ee/core/current/mule-ee.xsd">
+
+    <!-- ===================== Global configuration ===================== -->
+
+    <configuration-properties doc:name="Configuration properties" file="config.yaml"/>
+
+    <http:listener-config name="HTTP_Listener_config" doc:name="HTTP Listener config">
+        <http:listener-connection host="0.0.0.0" port="${http.port}"/>
+    </http:listener-config>
+
+    <http:request-config name="LEDGER_API" doc:name="Ledger system API" basePath="${ledger.basePath}">
+        <http:request-connection host="${ledger.host}" port="${ledger.port}"/>
+    </http:request-config>
+
+    <!--
+        One entry per webhook event: { status: PROCESSING | DONE | REJECTED, at }.
+        Persistent, so a restart doesn't forget which events were handled.
+        On CloudHub this is backed by Object Store v2.
+    -->
+    <os:object-store name="processed_events_store" doc:name="Processed events"
+                     persistent="true"
+                     entryTtl="${idempotency.ttlDays}" entryTtlUnit="DAYS"/>
+
+    <!-- ===================== Payment webhook ===================== -->
+    <!--
+        POST /webhooks/payments
+
+        Payment providers deliver webhooks at least once and retry on any
+        non-2xx answer, so the same event can arrive several times. This flow:
+
+          1. Claims the event ID with os:store failIfPresent="true".
+             A second delivery of the same event fails the claim.
+          2. Posts to the ledger inside until-successful, sending the event ID
+             as an Idempotency-Key so the ledger can also ignore repeats.
+             Only transient errors are retried; a 400 is a permanent answer.
+          3. Marks the event DONE (or REJECTED) after the ledger call.
+          4. If the ledger stays down, releases the claim and answers 503,
+             so the provider's own retry can process the event later.
+    -->
+    <flow name="payment-webhook-flow">
+        <http:listener doc:name="POST /webhooks/payments"
+                       config-ref="HTTP_Listener_config"
+                       path="/webhooks/payments"
+                       allowedMethods="POST">
+            <http:response statusCode="#[vars.httpStatus default 200]"/>
+            <http:error-response statusCode="#[vars.httpStatus default 500]">
+                <http:body><![CDATA[#[payload]]]></http:body>
+            </http:error-response>
+        </http:listener>
+
+        <ee:transform doc:name="Read event">
+            <ee:variables>
+                <ee:set-variable variableName="eventId"><![CDATA[%dw 2.0
+output application/java
+---
+(payload.eventId default "") as String]]></ee:set-variable>
+                <ee:set-variable variableName="claimed"><![CDATA[false]]></ee:set-variable>
+                <ee:set-variable variableName="ledgerRejected"><![CDATA[false]]></ee:set-variable>
+                <ee:set-variable variableName="ledgerRequest"><![CDATA[%dw 2.0
+output application/json
+---
+{
+    paymentId: payload.paymentId,
+    orderId: payload.orderId,
+    amount: payload.amount,
+    currency: payload.currency
+}]]></ee:set-variable>
+            </ee:variables>
+        </ee:transform>
+
+        <choice doc:name="Has an event ID?">
+            <when expression="#[isEmpty(vars.eventId)]">
+                <raise-error doc:name="Reject" type="APP:INVALID_EVENT" description="The webhook has no eventId."/>
+            </when>
+        </choice>
+
+        <!-- Step 1: claim. Throws OS:KEY_ALREADY_EXISTS if this event was seen before. -->
+        <os:store doc:name="Claim event" key="#[vars.eventId]"
+                  objectStore="processed_events_store" failIfPresent="true">
+            <os:value><![CDATA[#[{ status: "PROCESSING", at: now() as String }]]]></os:value>
+        </os:store>
+        <set-variable doc:name="claimed = true" variableName="claimed" value="#[true]"/>
+
+        <!-- Step 2: post to the ledger, retrying only transient failures. -->
+        <until-successful doc:name="Retry transient ledger failures"
+                          maxRetries="${ledger.maxRetries}"
+                          millisBetweenRetries="${ledger.retryIntervalMs}">
+            <try doc:name="Ledger call">
+                <http:request doc:name="POST ledger entry" method="POST" config-ref="LEDGER_API"
+                              path="/entries" responseTimeout="${ledger.timeoutMs}">
+                    <http:body><![CDATA[#[vars.ledgerRequest]]]></http:body>
+                    <http:headers><![CDATA[#[{ "Idempotency-Key": vars.eventId }]]]></http:headers>
+                </http:request>
+                <error-handler>
+                    <!-- A 400 means the ledger refused the data. Retrying won't change that. -->
+                    <on-error-continue doc:name="Permanent: don't retry" type="HTTP:BAD_REQUEST" logException="false">
+                        <set-variable doc:name="ledgerRejected = true" variableName="ledgerRejected" value="#[true]"/>
+                    </on-error-continue>
+                </error-handler>
+            </try>
+        </until-successful>
+
+        <!-- Step 3: record the outcome and answer the provider. -->
+        <choice doc:name="Ledger outcome">
+            <when expression="#[vars.ledgerRejected]">
+                <os:store doc:name="Mark REJECTED" key="#[vars.eventId]" objectStore="processed_events_store">
+                    <os:value><![CDATA[#[{ status: "REJECTED", at: now() as String }]]]></os:value>
+                </os:store>
+                <logger doc:name="Alert" level="WARN"
+                        message="#['Ledger rejected event ' ++ vars.eventId ++ '. Acknowledged so the provider stops retrying; needs manual review.']"/>
+                <ee:transform doc:name="Rejected response">
+                    <ee:message>
+                        <ee:set-payload><![CDATA[%dw 2.0
+output application/json
+---
+{ status: "rejected", eventId: vars.eventId }]]></ee:set-payload>
+                    </ee:message>
+                </ee:transform>
+            </when>
+            <otherwise>
+                <set-variable doc:name="ledgerEntryId" variableName="ledgerEntryId" value="#[payload.entryId]"/>
+                <os:store doc:name="Mark DONE" key="#[vars.eventId]" objectStore="processed_events_store">
+                    <os:value><![CDATA[#[{ status: "DONE", at: now() as String, ledgerEntryId: vars.ledgerEntryId }]]]></os:value>
+                </os:store>
+                <ee:transform doc:name="Processed response">
+                    <ee:message>
+                        <ee:set-payload><![CDATA[%dw 2.0
+output application/json
+---
+{ status: "processed", eventId: vars.eventId, ledgerEntryId: vars.ledgerEntryId }]]></ee:set-payload>
+                    </ee:message>
+                </ee:transform>
+            </otherwise>
+        </choice>
+
+        <error-handler>
+            <on-error-continue doc:name="Invalid event" type="APP:INVALID_EVENT" logException="false">
+                <set-variable doc:name="400" variableName="httpStatus" value="#[400]"/>
+                <ee:transform doc:name="Error body">
+                    <ee:message>
+                        <ee:set-payload><![CDATA[%dw 2.0
+output application/json
+---
+{ status: "invalid", message: error.description }]]></ee:set-payload>
+                    </ee:message>
+                </ee:transform>
+            </on-error-continue>
+
+            <!-- Seen before: either finished (200, nothing to do) or still running (409, try later). -->
+            <on-error-continue doc:name="Already seen" type="OS:KEY_ALREADY_EXISTS" logException="false">
+                <os:retrieve doc:name="Read existing status" key="#[vars.eventId]"
+                             objectStore="processed_events_store" target="existing"/>
+                <ee:transform doc:name="Duplicate response">
+                    <ee:message>
+                        <ee:set-payload><![CDATA[%dw 2.0
+output application/json
+var inProgress = vars.existing.status == "PROCESSING"
+---
+{
+    status: if (inProgress) "in_progress" else "duplicate",
+    eventId: vars.eventId,
+    originalStatus: vars.existing.status
+}]]></ee:set-payload>
+                    </ee:message>
+                    <ee:variables>
+                        <ee:set-variable variableName="httpStatus"><![CDATA[%dw 2.0
+output application/java
+---
+if (vars.existing.status == "PROCESSING") 409 else 200]]></ee:set-variable>
+                    </ee:variables>
+                </ee:transform>
+                <logger doc:name="Log duplicate" level="INFO"
+                        message="#['Duplicate delivery of ' ++ vars.eventId ++ ' (' ++ vars.existing.status ++ ')']"/>
+            </on-error-continue>
+
+            <!-- Ledger still down after all retries: release the claim so the provider's retry can succeed. -->
+            <on-error-continue doc:name="Ledger unavailable" type="MULE:RETRY_EXHAUSTED">
+                <os:remove doc:name="Release claim" key="#[vars.eventId]" objectStore="processed_events_store"/>
+                <set-variable doc:name="503" variableName="httpStatus" value="#[503]"/>
+                <ee:transform doc:name="Retry-later body">
+                    <ee:message>
+                        <ee:set-payload><![CDATA[%dw 2.0
+output application/json
+---
+{ status: "retry_later", eventId: vars.eventId }]]></ee:set-payload>
+                    </ee:message>
+                </ee:transform>
+            </on-error-continue>
+
+            <on-error-continue doc:name="Anything else" type="ANY">
+                <choice doc:name="Did we claim it?">
+                    <when expression="#[vars.claimed default false]">
+                        <os:remove doc:name="Release claim" key="#[vars.eventId]" objectStore="processed_events_store"/>
+                    </when>
+                </choice>
+                <set-variable doc:name="500" variableName="httpStatus" value="#[500]"/>
+                <ee:transform doc:name="Error body">
+                    <ee:message>
+                        <ee:set-payload><![CDATA[%dw 2.0
+output application/json
+---
+{ status: "error", eventId: vars.eventId default null }]]></ee:set-payload>
+                    </ee:message>
+                </ee:transform>
+            </on-error-continue>
+        </error-handler>
+    </flow>
+</mule>

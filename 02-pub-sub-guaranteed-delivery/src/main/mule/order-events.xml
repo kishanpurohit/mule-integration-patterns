@@ -1,0 +1,114 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<mule xmlns="http://www.mulesoft.org/schema/mule/core"
+      xmlns:http="http://www.mulesoft.org/schema/mule/http"
+      xmlns:anypoint-mq="http://www.mulesoft.org/schema/mule/anypoint-mq"
+      xmlns:ee="http://www.mulesoft.org/schema/mule/ee/core"
+      xmlns:doc="http://www.mulesoft.org/schema/mule/documentation"
+      xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+      xsi:schemaLocation="
+        http://www.mulesoft.org/schema/mule/core http://www.mulesoft.org/schema/mule/core/current/mule.xsd
+        http://www.mulesoft.org/schema/mule/http http://www.mulesoft.org/schema/mule/http/current/mule-http.xsd
+        http://www.mulesoft.org/schema/mule/anypoint-mq http://www.mulesoft.org/schema/mule/anypoint-mq/current/mule-anypoint-mq.xsd
+        http://www.mulesoft.org/schema/mule/ee/core http://www.mulesoft.org/schema/mule/ee/core/current/mule-ee.xsd">
+
+    <!-- ===================== Global configuration ===================== -->
+
+    <configuration-properties doc:name="Configuration properties" file="config.yaml"/>
+
+    <http:listener-config name="HTTP_Listener_config" doc:name="HTTP Listener config">
+        <http:listener-connection host="0.0.0.0" port="${http.port}"/>
+    </http:listener-config>
+
+    <anypoint-mq:config name="Anypoint_MQ_Config" doc:name="Anypoint MQ config">
+        <anypoint-mq:connection url="${mq.url}" clientId="${mq.clientId}" clientSecret="${mq.clientSecret}"/>
+    </anypoint-mq:config>
+
+    <!-- ===================== Order API: the publisher ===================== -->
+    <!--
+        POST /orders
+
+        Publishes one order.placed event to the order-events exchange. The
+        exchange copies it into every bound queue (billing, inventory,
+        notifications), so the publisher never needs to know who listens.
+
+        The API answers 202 only after the broker has accepted the message.
+        If the publish fails, it answers 503 and the caller retries: nothing
+        is acknowledged that isn't safely stored.
+    -->
+    <flow name="order-api-flow">
+        <http:listener doc:name="POST /orders" config-ref="HTTP_Listener_config"
+                       path="/orders" allowedMethods="POST">
+            <http:response statusCode="#[vars.httpStatus default 202]"/>
+            <http:error-response statusCode="#[vars.httpStatus default 500]">
+                <http:body><![CDATA[#[payload]]]></http:body>
+            </http:error-response>
+        </http:listener>
+
+        <choice doc:name="Valid order?">
+            <when expression="#[isEmpty(payload.orderId default '') or isEmpty(payload.items default [])]">
+                <raise-error doc:name="Reject" type="APP:INVALID_ORDER" description="An order needs an orderId and at least one item."/>
+            </when>
+        </choice>
+
+        <set-variable doc:name="eventId" variableName="eventId" value="#[uuid()]"/>
+        <set-variable doc:name="orderId" variableName="orderId" value="#[payload.orderId as String]"/>
+
+        <ee:transform doc:name="Build order.placed event">
+            <ee:message>
+                <ee:set-payload><![CDATA[%dw 2.0
+output application/json
+---
+{
+    eventId: vars.eventId,
+    "type": "order.placed",
+    occurredAt: now(),
+    order: payload
+}]]></ee:set-payload>
+            </ee:message>
+        </ee:transform>
+
+        <!-- The message ID lets every consumer de-duplicate redeliveries. -->
+        <anypoint-mq:publish doc:name="Publish to exchange" config-ref="Anypoint_MQ_Config"
+                             destination="${mq.exchange}" messageId="#[vars.eventId]"/>
+
+        <logger doc:name="Published" level="INFO"
+                message="#['Published order.placed ' ++ vars.eventId ++ ' for order ' ++ vars.orderId]"/>
+
+        <ee:transform doc:name="202 Accepted">
+            <ee:message>
+                <ee:set-payload><![CDATA[%dw 2.0
+output application/json
+---
+{ status: "accepted", orderId: vars.orderId, eventId: vars.eventId }]]></ee:set-payload>
+            </ee:message>
+        </ee:transform>
+
+        <error-handler>
+            <on-error-continue doc:name="Invalid order" type="APP:INVALID_ORDER" logException="false">
+                <set-variable doc:name="400" variableName="httpStatus" value="#[400]"/>
+                <ee:transform doc:name="Error body">
+                    <ee:message>
+                        <ee:set-payload><![CDATA[%dw 2.0
+output application/json
+---
+{ status: "invalid", message: error.description }]]></ee:set-payload>
+                    </ee:message>
+                </ee:transform>
+            </on-error-continue>
+
+            <!-- The broker didn't take the message: tell the caller to retry instead of pretending it worked. -->
+            <on-error-continue doc:name="Broker unavailable"
+                               type="ANYPOINT-MQ:PUBLISHING, ANYPOINT-MQ:CONNECTIVITY, ANYPOINT-MQ:RETRY_EXHAUSTED">
+                <set-variable doc:name="503" variableName="httpStatus" value="#[503]"/>
+                <ee:transform doc:name="Error body">
+                    <ee:message>
+                        <ee:set-payload><![CDATA[%dw 2.0
+output application/json
+---
+{ status: "not_accepted", message: "The order could not be queued. Please retry." }]]></ee:set-payload>
+                    </ee:message>
+                </ee:transform>
+            </on-error-continue>
+        </error-handler>
+    </flow>
+</mule>

@@ -1,0 +1,17 @@
+http:
+  port: "8082"
+
+# How long a processed event ID is remembered. Match it to how long the
+# provider keeps retrying a webhook (often hours to a few days), plus a margin.
+idempotency:
+  ttlDays: "7"
+
+# The ledger is a mock flow in mock-ledger.xml so the app runs on its own.
+ledger:
+  host: "localhost"
+  port: "8082"
+  basePath: "/mock/ledger"
+  timeoutMs: "2000"
+  # Fixed interval: Until Successful waits the same time between attempts.
+  maxRetries: "3"
+  retryIntervalMs: "500"

@@ -1,0 +1,97 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<mule xmlns="http://www.mulesoft.org/schema/mule/core"
+      xmlns:munit="http://www.mulesoft.org/schema/mule/munit"
+      xmlns:munit-tools="http://www.mulesoft.org/schema/mule/munit-tools"
+      xmlns:os="http://www.mulesoft.org/schema/mule/os"
+      xmlns:db="http://www.mulesoft.org/schema/mule/db"
+      xmlns:doc="http://www.mulesoft.org/schema/mule/documentation"
+      xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+      xsi:schemaLocation="
+        http://www.mulesoft.org/schema/mule/core http://www.mulesoft.org/schema/mule/core/current/mule.xsd
+        http://www.mulesoft.org/schema/mule/munit http://www.mulesoft.org/schema/mule/munit/current/mule-munit.xsd
+        http://www.mulesoft.org/schema/mule/munit-tools http://www.mulesoft.org/schema/mule/munit-tools/current/mule-munit-tools.xsd
+        http://www.mulesoft.org/schema/mule/os http://www.mulesoft.org/schema/mule/os/current/mule-os.xsd
+        http://www.mulesoft.org/schema/mule/db http://www.mulesoft.org/schema/mule/db/current/mule-db.xsd">
+
+    <!--
+        The Batch Job runs asynchronously: customer-sync-flow returns as soon as
+        the records are queued. Each test therefore waits for On Complete by
+        polling the watermark store inside until-successful.
+    -->
+    <munit:config name="customer-sync-test-suite.xml"/>
+
+    <munit:test name="first-run-copies-every-customer"
+                description="With no watermark, all 5 CRM rows reach the warehouse and the watermark moves to the newest UPDATED_AT">
+        <munit:execution>
+            <flow-ref doc:name="Reset" name="demo-reset-flow"/>
+            <flow-ref doc:name="Sync" name="customer-sync-flow"/>
+            <until-successful doc:name="Wait for On Complete" maxRetries="40" millisBetweenRetries="250">
+                <os:retrieve doc:name="Run total" key="lastRunTotal" objectStore="watermark_store"/>
+                <munit-tools:assert-that expression="#[payload]" is="#[MunitTools::equalTo(5)]"/>
+            </until-successful>
+            <os:retrieve doc:name="Watermark" key="lastSyncedAt" objectStore="watermark_store" target="watermark"/>
+            <db:select doc:name="Warehouse count" config-ref="Database_Config" target="dwCount">
+                <db:sql><![CDATA[SELECT COUNT(*) AS N FROM DW_CUSTOMERS]]></db:sql>
+            </db:select>
+        </munit:execution>
+        <munit:validation>
+            <munit-tools:assert-that doc:name="5 rows copied" expression="#[vars.dwCount[0].N]" is="#[MunitTools::equalTo(5)]"/>
+            <munit-tools:assert-that doc:name="Watermark = newest change" expression="#[vars.watermark]" is="#[MunitTools::startsWith('2025-11-05 09:30:00')]"/>
+        </munit:validation>
+    </munit:test>
+
+    <munit:test name="second-run-copies-only-the-change"
+                description="After one CRM update, the next run reads 1 record, not 5">
+        <munit:execution>
+            <flow-ref doc:name="Reset" name="demo-reset-flow"/>
+            <flow-ref doc:name="First sync" name="customer-sync-flow"/>
+            <until-successful doc:name="Wait for first run" maxRetries="40" millisBetweenRetries="250">
+                <os:retrieve key="lastRunTotal" objectStore="watermark_store"/>
+                <munit-tools:assert-that expression="#[payload]" is="#[MunitTools::equalTo(5)]"/>
+            </until-successful>
+
+            <set-variable variableName="changeAttrs" value="#[{ uriParams: { id: 'C1003', tier: 'PLATINUM' } }]"/>
+            <munit:set-event doc:name="Change C1003" cloneOriginalEvent="true">
+                <munit:attributes value="#[vars.changeAttrs]"/>
+            </munit:set-event>
+            <flow-ref doc:name="Change tier" name="demo-change-tier-flow"/>
+
+            <flow-ref doc:name="Second sync" name="customer-sync-flow"/>
+            <until-successful doc:name="Wait for second run" maxRetries="40" millisBetweenRetries="250">
+                <os:retrieve key="lastRunTotal" objectStore="watermark_store"/>
+                <munit-tools:assert-that expression="#[payload]" is="#[MunitTools::equalTo(1)]"/>
+            </until-successful>
+            <db:select doc:name="C1003 in warehouse" config-ref="Database_Config" target="c1003">
+                <db:sql><![CDATA[SELECT TIER FROM DW_CUSTOMERS WHERE ID = 'C1003']]></db:sql>
+            </db:select>
+        </munit:execution>
+        <munit:validation>
+            <munit-tools:assert-that doc:name="Change copied" expression="#[vars.c1003[0].TIER]" is="#[MunitTools::equalTo('PLATINUM')]"/>
+        </munit:validation>
+    </munit:test>
+
+    <munit:test name="failed-record-holds-the-watermark"
+                description="A record the warehouse refuses keeps the watermark where it was, so the next run retries it">
+        <munit:execution>
+            <flow-ref doc:name="Reset" name="demo-reset-flow"/>
+            <flow-ref doc:name="First sync" name="customer-sync-flow"/>
+            <until-successful doc:name="Wait for first run" maxRetries="40" millisBetweenRetries="250">
+                <os:retrieve key="lastRunTotal" objectStore="watermark_store"/>
+                <munit-tools:assert-that expression="#[payload]" is="#[MunitTools::equalTo(5)]"/>
+            </until-successful>
+
+            <flow-ref doc:name="Add bad row" name="demo-bad-record-flow"/>
+            <flow-ref doc:name="Second sync" name="customer-sync-flow"/>
+            <until-successful doc:name="Wait for second run" maxRetries="40" millisBetweenRetries="250">
+                <os:retrieve key="lastRunFailed" objectStore="watermark_store">
+                    <os:default-value><![CDATA[#[0]]]></os:default-value>
+                </os:retrieve>
+                <munit-tools:assert-that expression="#[payload]" is="#[MunitTools::equalTo(1)]"/>
+            </until-successful>
+            <os:retrieve doc:name="Watermark" key="lastSyncedAt" objectStore="watermark_store" target="watermark"/>
+        </munit:execution>
+        <munit:validation>
+            <munit-tools:assert-that doc:name="Watermark unchanged" expression="#[vars.watermark]" is="#[MunitTools::startsWith('2025-11-05 09:30:00')]"/>
+        </munit:validation>
+    </munit:test>
+</mule>

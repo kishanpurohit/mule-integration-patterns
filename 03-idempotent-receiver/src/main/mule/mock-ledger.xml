@@ -1,0 +1,91 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<mule xmlns="http://www.mulesoft.org/schema/mule/core"
+      xmlns:http="http://www.mulesoft.org/schema/mule/http"
+      xmlns:os="http://www.mulesoft.org/schema/mule/os"
+      xmlns:ee="http://www.mulesoft.org/schema/mule/ee/core"
+      xmlns:doc="http://www.mulesoft.org/schema/mule/documentation"
+      xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+      xsi:schemaLocation="
+        http://www.mulesoft.org/schema/mule/core http://www.mulesoft.org/schema/mule/core/current/mule.xsd
+        http://www.mulesoft.org/schema/mule/http http://www.mulesoft.org/schema/mule/http/current/mule-http.xsd
+        http://www.mulesoft.org/schema/mule/os http://www.mulesoft.org/schema/mule/os/current/mule-os.xsd
+        http://www.mulesoft.org/schema/mule/ee/core http://www.mulesoft.org/schema/mule/ee/core/current/mule-ee.xsd">
+
+    <!--
+        A stand-in for a ledger system API. Behaviour is driven by paymentId:
+
+          FLAKY-...  fails with 503 on the first two attempts, then succeeds
+          DOWN-...   always fails with 503
+          amount <= 0 is rejected with 400
+          anything else succeeds
+
+        It also honours the Idempotency-Key header: a repeated key returns the
+        entry created the first time instead of creating a second one.
+    -->
+
+    <os:object-store name="ledger_entries_store" doc:name="Ledger entries" persistent="false"/>
+    <os:object-store name="ledger_attempts_store" doc:name="Attempts per payment" persistent="false"/>
+
+    <flow name="mock-ledger-flow">
+        <http:listener doc:name="Mock ledger" config-ref="HTTP_Listener_config"
+                       path="/mock/ledger/entries" allowedMethods="POST">
+            <http:response statusCode="#[vars.status default 201]"/>
+        </http:listener>
+
+        <set-variable doc:name="idempotencyKey" variableName="idempotencyKey"
+                      value="#[attributes.headers.'idempotency-key' default '']"/>
+        <set-variable doc:name="paymentId" variableName="paymentId" value="#[(payload.paymentId default '') as String]"/>
+
+        <os:retrieve doc:name="Attempts so far" key="#[vars.paymentId]" objectStore="ledger_attempts_store" target="attempts">
+            <os:default-value><![CDATA[#[0]]]></os:default-value>
+        </os:retrieve>
+        <os:store doc:name="Count this attempt" key="#[vars.paymentId]" objectStore="ledger_attempts_store">
+            <os:value><![CDATA[#[vars.attempts + 1]]]></os:value>
+        </os:store>
+
+        <choice doc:name="Simulate the ledger">
+            <when expression="#[(payload.amount default 0) &lt;= 0]">
+                <set-variable doc:name="400" variableName="status" value="#[400]"/>
+                <set-payload doc:name="Error" value='#[output application/json --- { error: "amount must be greater than zero" }]'/>
+            </when>
+            <when expression="#[vars.paymentId startsWith 'DOWN']">
+                <set-variable doc:name="503" variableName="status" value="#[503]"/>
+                <set-payload doc:name="Error" value='#[output application/json --- { error: "ledger unavailable" }]'/>
+            </when>
+            <when expression="#[(vars.paymentId startsWith 'FLAKY') and (vars.attempts + 1) &lt; 3]">
+                <set-variable doc:name="503" variableName="status" value="#[503]"/>
+                <set-payload doc:name="Error" value='#[output application/json --- { error: "temporary failure" }]'/>
+            </when>
+            <otherwise>
+                <os:contains doc:name="Seen this key?" key="#[vars.idempotencyKey]"
+                             objectStore="ledger_entries_store" target="seen"/>
+                <choice doc:name="Replay or create">
+                    <when expression="#[vars.seen]">
+                        <os:retrieve doc:name="Original entry" key="#[vars.idempotencyKey]" objectStore="ledger_entries_store"/>
+                        <set-variable doc:name="200" variableName="status" value="#[200]"/>
+                    </when>
+                    <otherwise>
+                        <ee:transform doc:name="New entry">
+                            <ee:message>
+                                <ee:set-payload><![CDATA[%dw 2.0
+output application/json
+---
+{
+    entryId: "LE-" ++ (uuid()[0 to 7]),
+    paymentId: payload.paymentId,
+    orderId: payload.orderId,
+    amount: payload.amount,
+    currency: payload.currency
+}]]></ee:set-payload>
+                            </ee:message>
+                        </ee:transform>
+                        <os:store doc:name="Save entry" key="#[vars.idempotencyKey]" objectStore="ledger_entries_store">
+                            <os:value><![CDATA[#[payload]]]></os:value>
+                        </os:store>
+                        <set-variable doc:name="201" variableName="status" value="#[201]"/>
+                    </otherwise>
+                </choice>
+            </otherwise>
+        </choice>
+    </flow>
+</mule>

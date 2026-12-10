@@ -1,0 +1,96 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<mule xmlns="http://www.mulesoft.org/schema/mule/core"
+      xmlns:munit="http://www.mulesoft.org/schema/mule/munit"
+      xmlns:munit-tools="http://www.mulesoft.org/schema/mule/munit-tools"
+      xmlns:doc="http://www.mulesoft.org/schema/mule/documentation"
+      xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+      xsi:schemaLocation="
+        http://www.mulesoft.org/schema/mule/core http://www.mulesoft.org/schema/mule/core/current/mule.xsd
+        http://www.mulesoft.org/schema/mule/munit http://www.mulesoft.org/schema/mule/munit/current/mule-munit.xsd
+        http://www.mulesoft.org/schema/mule/munit-tools http://www.mulesoft.org/schema/mule/munit-tools/current/mule-munit-tools.xsd">
+
+    <!--
+        These tests run without an Anypoint MQ account: the publish operation is
+        mocked, and the subscriber flows are called directly with flow-ref
+        (MUnit doesn't start message sources unless asked to).
+    -->
+    <munit:config name="order-events-test-suite.xml"/>
+
+    <munit:test name="valid-order-is-published-once" description="A valid order is published to the exchange and the API answers 202">
+        <munit:behavior>
+            <munit-tools:mock-when doc:name="Mock publish" processor="anypoint-mq:publish">
+                <munit-tools:then-return>
+                    <munit-tools:payload value="#[{}]"/>
+                </munit-tools:then-return>
+            </munit-tools:mock-when>
+        </munit:behavior>
+        <munit:execution>
+            <set-payload value='#[output application/json --- { orderId: "SO-2001", total: 5498.00, customer: { name: "Asha Verma", email: "asha.verma@example.com" }, items: [ { sku: "KB-01", qty: 1 }, { sku: "MS-02", qty: 2 } ] }]' mimeType="application/json"/>
+            <flow-ref doc:name="Order API" name="order-api-flow"/>
+        </munit:execution>
+        <munit:validation>
+            <munit-tools:assert-that doc:name="HTTP 202" expression="#[vars.httpStatus default 202]" is="#[MunitTools::equalTo(202)]"/>
+            <munit-tools:assert-that doc:name="Accepted" expression="#[payload.status]" is="#[MunitTools::equalTo('accepted')]"/>
+            <munit-tools:verify-call doc:name="Published once to the exchange" processor="anypoint-mq:publish" times="1">
+                <munit-tools:with-attributes>
+                    <munit-tools:with-attribute attributeName="destination" whereValue="order-events"/>
+                </munit-tools:with-attributes>
+            </munit-tools:verify-call>
+        </munit:validation>
+    </munit:test>
+
+    <munit:test name="invalid-order-is-not-published" description="An order without items is rejected with 400 and never reaches the broker">
+        <munit:behavior>
+            <munit-tools:mock-when doc:name="Mock publish" processor="anypoint-mq:publish">
+                <munit-tools:then-return>
+                    <munit-tools:payload value="#[{}]"/>
+                </munit-tools:then-return>
+            </munit-tools:mock-when>
+        </munit:behavior>
+        <munit:execution>
+            <set-payload value='#[output application/json --- { orderId: "SO-2002", items: [] }]' mimeType="application/json"/>
+            <flow-ref doc:name="Order API" name="order-api-flow"/>
+        </munit:execution>
+        <munit:validation>
+            <munit-tools:assert-that doc:name="HTTP 400" expression="#[vars.httpStatus]" is="#[MunitTools::equalTo(400)]"/>
+            <munit-tools:verify-call doc:name="Never published" processor="anypoint-mq:publish" times="0"/>
+        </munit:validation>
+    </munit:test>
+
+    <munit:test name="broker-failure-returns-503" description="If the publish fails, the caller is told to retry">
+        <munit:behavior>
+            <munit-tools:mock-when doc:name="Publish fails" processor="anypoint-mq:publish">
+                <munit-tools:then-return>
+                    <munit-tools:error typeId="ANYPOINT-MQ:PUBLISHING"/>
+                </munit-tools:then-return>
+            </munit-tools:mock-when>
+        </munit:behavior>
+        <munit:execution>
+            <set-payload value='#[output application/json --- { orderId: "SO-2003", customer: { email: "rohan.mehta@example.com" }, items: [ { sku: "KB-01", qty: 1 } ] }]' mimeType="application/json"/>
+            <flow-ref doc:name="Order API" name="order-api-flow"/>
+        </munit:execution>
+        <munit:validation>
+            <munit-tools:assert-that doc:name="HTTP 503" expression="#[vars.httpStatus]" is="#[MunitTools::equalTo(503)]"/>
+            <munit-tools:assert-that doc:name="Not accepted" expression="#[payload.status]" is="#[MunitTools::equalTo('not_accepted')]"/>
+        </munit:validation>
+    </munit:test>
+
+    <munit:test name="billing-consumes-the-event" description="The billing consumer processes an order.placed event without error">
+        <munit:execution>
+            <set-payload value='#[output application/json --- { eventId: "e-1", "type": "order.placed", order: { orderId: "SO-2004", total: 899.00, customer: { email: "meera.iyer@example.com" }, items: [ { sku: "KB-01", qty: 1 } ] } }]' mimeType="application/json"/>
+            <flow-ref doc:name="Billing consumer" name="billing-subscriber-flow"/>
+        </munit:execution>
+        <munit:validation>
+            <munit-tools:assert-that doc:name="Order read" expression="#[vars.orderId]" is="#[MunitTools::equalTo('SO-2004')]"/>
+        </munit:validation>
+    </munit:test>
+
+    <munit:test name="notification-without-email-fails-for-redelivery"
+                description="The notifications consumer propagates the error, so AUTO mode leaves the message on the queue"
+                expectedErrorType="APP:INVALID_RECIPIENT">
+        <munit:execution>
+            <set-payload value='#[output application/json --- { eventId: "e-2", "type": "order.placed", order: { orderId: "SO-2005", customer: { name: "No Email" }, items: [ { sku: "KB-01", qty: 1 } ] } }]' mimeType="application/json"/>
+            <flow-ref doc:name="Notifications consumer" name="notifications-subscriber-flow"/>
+        </munit:execution>
+    </munit:test>
+</mule>

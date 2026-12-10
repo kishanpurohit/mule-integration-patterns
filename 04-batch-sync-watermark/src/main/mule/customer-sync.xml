@@ -1,0 +1,143 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<mule xmlns="http://www.mulesoft.org/schema/mule/core"
+      xmlns:http="http://www.mulesoft.org/schema/mule/http"
+      xmlns:db="http://www.mulesoft.org/schema/mule/db"
+      xmlns:os="http://www.mulesoft.org/schema/mule/os"
+      xmlns:batch="http://www.mulesoft.org/schema/mule/ee/batch"
+      xmlns:ee="http://www.mulesoft.org/schema/mule/ee/core"
+      xmlns:doc="http://www.mulesoft.org/schema/mule/documentation"
+      xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+      xsi:schemaLocation="
+        http://www.mulesoft.org/schema/mule/core http://www.mulesoft.org/schema/mule/core/current/mule.xsd
+        http://www.mulesoft.org/schema/mule/http http://www.mulesoft.org/schema/mule/http/current/mule-http.xsd
+        http://www.mulesoft.org/schema/mule/db http://www.mulesoft.org/schema/mule/db/current/mule-db.xsd
+        http://www.mulesoft.org/schema/mule/os http://www.mulesoft.org/schema/mule/os/current/mule-os.xsd
+        http://www.mulesoft.org/schema/mule/ee/batch http://www.mulesoft.org/schema/mule/ee/batch/current/mule-batch-ee.xsd
+        http://www.mulesoft.org/schema/mule/ee/core http://www.mulesoft.org/schema/mule/ee/core/current/mule-ee.xsd">
+
+    <!-- ===================== Global configuration ===================== -->
+
+    <configuration-properties doc:name="Configuration properties" file="config.yaml"/>
+
+    <http:listener-config name="HTTP_Listener_config" doc:name="HTTP Listener config">
+        <http:listener-connection host="0.0.0.0" port="${http.port}"/>
+    </http:listener-config>
+
+    <!-- One H2 database plays both the CRM (CRM_CUSTOMERS) and the warehouse (DW_CUSTOMERS). -->
+    <db:config name="Database_Config" doc:name="Database config">
+        <db:generic-connection url="${db.url}" driverClassName="org.h2.Driver"/>
+    </db:config>
+
+    <!--
+        Keys:
+          lastSyncedAt      the watermark: newest UPDATED_AT copied successfully
+          pendingWatermark  the value lastSyncedAt moves to if the current run succeeds
+          lastRunTotal      records seen by the last finished run
+          lastRunFailed     records that failed in the last finished run
+        Persistent, so a restart resumes from the last good watermark.
+    -->
+    <os:object-store name="watermark_store" doc:name="Watermark store" persistent="true"/>
+
+    <!-- ===================== Incremental sync ===================== -->
+    <!--
+        1. Read the watermark (default: the configured initial value).
+        2. Select only CRM rows changed after it.
+        3. Note the newest UPDATED_AT in this set as the pending watermark.
+        4. Upsert each row into the warehouse in a Batch Job.
+        5. In On Complete, move the watermark forward only if no record failed.
+
+        The upsert is idempotent (MERGE on ID), so re-reading a row after a
+        failed run is harmless.
+    -->
+    <flow name="customer-sync-flow">
+        <scheduler doc:name="Every few minutes">
+            <scheduling-strategy>
+                <fixed-frequency frequency="${sync.frequencySeconds}" timeUnit="SECONDS"
+                                 startDelay="${sync.startDelaySeconds}"/>
+            </scheduling-strategy>
+        </scheduler>
+
+        <os:retrieve doc:name="Read watermark" key="lastSyncedAt" objectStore="watermark_store" target="watermark">
+            <os:default-value><![CDATA[#[p('sync.initialWatermark')]]]></os:default-value>
+        </os:retrieve>
+
+        <!--
+            UPDATED_AT is returned as text so the watermark stays exactly what the
+            database stored, with no time zone conversion in between.
+        -->
+        <db:select doc:name="Changed since watermark" config-ref="Database_Config">
+            <db:sql><![CDATA[SELECT ID, NAME, EMAIL, TIER, CAST(UPDATED_AT AS VARCHAR(32)) AS UPDATED_AT
+FROM CRM_CUSTOMERS
+WHERE UPDATED_AT > CAST(:watermark AS TIMESTAMP)
+ORDER BY UPDATED_AT]]></db:sql>
+            <db:input-parameters><![CDATA[#[{ watermark: vars.watermark }]]]></db:input-parameters>
+        </db:select>
+
+        <choice doc:name="Anything changed?">
+            <when expression="#[isEmpty(payload)]">
+                <logger doc:name="Nothing to do" level="INFO"
+                        message="#['No changes since ' ++ vars.watermark]"/>
+            </when>
+            <otherwise>
+                <ee:transform doc:name="Newest change in this run">
+                    <ee:variables>
+                        <ee:set-variable variableName="pendingWatermark"><![CDATA[%dw 2.0
+output application/java
+---
+max(payload.UPDATED_AT)]]></ee:set-variable>
+                    </ee:variables>
+                </ee:transform>
+                <os:store doc:name="Save pending watermark" key="pendingWatermark" objectStore="watermark_store">
+                    <os:value><![CDATA[#[vars.pendingWatermark]]]></os:value>
+                </os:store>
+                <logger doc:name="Starting" level="INFO"
+                        message="#['Syncing ' ++ (sizeOf(payload) as String) ++ ' changed customers since ' ++ vars.watermark]"/>
+
+                <batch:job jobName="customer-sync-batch" doc:name="Upsert into warehouse"
+                           maxFailedRecords="-1" blockSize="${sync.blockSize}">
+                    <batch:process-records>
+                        <batch:step name="upsert-customer">
+                            <db:update doc:name="MERGE customer" config-ref="Database_Config">
+                                <db:sql><![CDATA[MERGE INTO DW_CUSTOMERS (ID, NAME, EMAIL, TIER, UPDATED_AT, SYNCED_AT)
+KEY (ID)
+VALUES (:id, :name, :email, :tier, CAST(:updatedAt AS TIMESTAMP), CURRENT_TIMESTAMP)]]></db:sql>
+                                <db:input-parameters><![CDATA[#[{
+    id: payload.ID,
+    name: payload.NAME,
+    email: payload.EMAIL,
+    tier: payload.TIER,
+    updatedAt: payload.UPDATED_AT
+}]]]></db:input-parameters>
+                            </db:update>
+                        </batch:step>
+                    </batch:process-records>
+
+                    <batch:on-complete>
+                        <!-- payload is the batch job result: totalRecords, successfulRecords, failedRecords... -->
+                        <os:store doc:name="lastRunTotal" key="lastRunTotal" objectStore="watermark_store">
+                            <os:value><![CDATA[#[payload.totalRecords]]]></os:value>
+                        </os:store>
+                        <os:store doc:name="lastRunFailed" key="lastRunFailed" objectStore="watermark_store">
+                            <os:value><![CDATA[#[payload.failedRecords]]]></os:value>
+                        </os:store>
+                        <choice doc:name="Clean run?">
+                            <when expression="#[payload.failedRecords == 0]">
+                                <os:retrieve doc:name="Pending watermark" key="pendingWatermark"
+                                             objectStore="watermark_store" target="pending"/>
+                                <os:store doc:name="Advance watermark" key="lastSyncedAt" objectStore="watermark_store">
+                                    <os:value><![CDATA[#[vars.pending]]]></os:value>
+                                </os:store>
+                                <logger doc:name="Done" level="INFO"
+                                        message="#['Synced ' ++ (payload.successfulRecords as String) ++ ' customers. Watermark is now ' ++ vars.pending]"/>
+                            </when>
+                            <otherwise>
+                                <logger doc:name="Hold watermark" level="WARN"
+                                        message="#[(payload.failedRecords as String) ++ ' of ' ++ (payload.totalRecords as String) ++ ' records failed. Watermark not moved; the next run will retry them.']"/>
+                            </otherwise>
+                        </choice>
+                    </batch:on-complete>
+                </batch:job>
+            </otherwise>
+        </choice>
+    </flow>
+</mule>

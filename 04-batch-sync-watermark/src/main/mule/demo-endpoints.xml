@@ -1,0 +1,66 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<mule xmlns="http://www.mulesoft.org/schema/mule/core"
+      xmlns:http="http://www.mulesoft.org/schema/mule/http"
+      xmlns:db="http://www.mulesoft.org/schema/mule/db"
+      xmlns:os="http://www.mulesoft.org/schema/mule/os"
+      xmlns:doc="http://www.mulesoft.org/schema/mule/documentation"
+      xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+      xsi:schemaLocation="
+        http://www.mulesoft.org/schema/mule/core http://www.mulesoft.org/schema/mule/core/current/mule.xsd
+        http://www.mulesoft.org/schema/mule/http http://www.mulesoft.org/schema/mule/http/current/mule-http.xsd
+        http://www.mulesoft.org/schema/mule/db http://www.mulesoft.org/schema/mule/db/current/mule-db.xsd
+        http://www.mulesoft.org/schema/mule/os http://www.mulesoft.org/schema/mule/os/current/mule-os.xsd">
+
+    <!-- Helpers to drive the demo by hand. Not part of the pattern itself. -->
+
+    <!-- POST /demo/reset : recreate both tables with 5 customers and forget the watermark -->
+    <flow name="demo-reset-flow">
+        <http:listener doc:name="POST /demo/reset" config-ref="HTTP_Listener_config"
+                       path="/demo/reset" allowedMethods="POST"/>
+        <db:execute-script doc:name="Recreate tables" config-ref="Database_Config" file="sql/reset.sql"/>
+        <os:clear doc:name="Forget watermark" objectStore="watermark_store"/>
+        <set-payload doc:name="Reply" value='#[output application/json --- { status: "reset", customers: 5 }]'/>
+    </flow>
+
+    <!-- POST /demo/sync : run the sync now instead of waiting for the scheduler -->
+    <flow name="demo-run-sync-flow">
+        <http:listener doc:name="POST /demo/sync" config-ref="HTTP_Listener_config"
+                       path="/demo/sync" allowedMethods="POST"/>
+        <flow-ref doc:name="Sync" name="customer-sync-flow"/>
+        <set-payload doc:name="Reply" value='#[output application/json --- { status: "started" }]'/>
+    </flow>
+
+    <!-- POST /demo/customers/{id}/tier/{tier} : change one CRM row, as a user would -->
+    <flow name="demo-change-tier-flow">
+        <http:listener doc:name="POST /demo/customers/{id}/tier/{tier}" config-ref="HTTP_Listener_config"
+                       path="/demo/customers/{id}/tier/{tier}" allowedMethods="POST"/>
+        <db:update doc:name="Update CRM" config-ref="Database_Config">
+            <db:sql><![CDATA[UPDATE CRM_CUSTOMERS SET TIER = :tier, UPDATED_AT = CURRENT_TIMESTAMP WHERE ID = :id]]></db:sql>
+            <db:input-parameters><![CDATA[#[{ id: attributes.uriParams.id, tier: attributes.uriParams.tier }]]]></db:input-parameters>
+        </db:update>
+        <set-payload doc:name="Reply" value='#[output application/json --- { status: "updated", rows: payload.affectedRows }]'/>
+    </flow>
+
+    <!-- POST /demo/bad-record : add a CRM row with no email, which the warehouse refuses -->
+    <flow name="demo-bad-record-flow">
+        <http:listener doc:name="POST /demo/bad-record" config-ref="HTTP_Listener_config"
+                       path="/demo/bad-record" allowedMethods="POST"/>
+        <db:insert doc:name="Insert bad row" config-ref="Database_Config">
+            <db:sql><![CDATA[INSERT INTO CRM_CUSTOMERS (ID, NAME, EMAIL, TIER, UPDATED_AT) VALUES ('C9999', 'No Email', NULL, 'BRONZE', CURRENT_TIMESTAMP)]]></db:sql>
+        </db:insert>
+        <set-payload doc:name="Reply" value='#[output application/json --- { status: "inserted", id: "C9999" }]'/>
+    </flow>
+
+    <!-- GET /demo/status : watermark and warehouse contents -->
+    <flow name="demo-status-flow">
+        <http:listener doc:name="GET /demo/status" config-ref="HTTP_Listener_config"
+                       path="/demo/status" allowedMethods="GET"/>
+        <os:retrieve doc:name="Watermark" key="lastSyncedAt" objectStore="watermark_store" target="watermark">
+            <os:default-value><![CDATA[#['(none yet)']]]></os:default-value>
+        </os:retrieve>
+        <db:select doc:name="Warehouse rows" config-ref="Database_Config">
+            <db:sql><![CDATA[SELECT ID, TIER, UPDATED_AT, SYNCED_AT FROM DW_CUSTOMERS ORDER BY ID]]></db:sql>
+        </db:select>
+        <set-payload doc:name="Reply" value='#[output application/json --- { watermark: vars.watermark, warehouse: payload }]'/>
+    </flow>
+</mule>
