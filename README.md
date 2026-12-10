@@ -8,7 +8,7 @@ This repo is the companion code for the integration patterns series on [integrat
 
 | # | Pattern | Illustrative scenario | Folder | Status |
 |---|---------|-----------------------|--------|--------|
-| 1 | Scatter-Gather | A Customer 360 API combining CRM, orders and support data, with partial responses when an optional system fails | [`01-scatter-gather-customer-360`](01-scatter-gather-customer-360) | Code ready |
+| 1 | Scatter-Gather | A Customer 360 API combining CRM, orders and support data, with partial responses when an optional system fails | [`01-scatter-gather-customer-360`](01-scatter-gather-customer-360) | [Blog post](https://integration-anywhere.com/mulesoft-scatter-gather/) |
 | 2 | Publish-subscribe with guaranteed delivery | An order event delivered to billing, inventory and notifications, with a dead-letter queue | `02-pub-sub-guaranteed-delivery` | Coming soon |
 | 3 | Idempotent receiver and safe retries | A payment webhook that must never be processed twice | `03-idempotent-receiver` | Coming soon |
 | 4 | Batch sync with a watermark | A nightly sync of changed CRM records into a data warehouse | `04-batch-sync-watermark` | Coming soon |

@@ -86,4 +86,4 @@ Change the `crm`, `orders` and `support` blocks in `config.yaml` to point at you
 
 ## Read the full write-up
 
-The design reasoning, diagrams and trade-offs are in the blog post on [integration-anywhere.com](https://integration-anywhere.com/mulesoft-integration-patterns/).
+The design reasoning, diagrams and trade-offs are in [Scatter-Gather in MuleSoft: Building a Customer 360 API](https://integration-anywhere.com/mulesoft-scatter-gather/).
