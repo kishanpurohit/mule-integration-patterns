@@ -1,0 +1,109 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<mule xmlns="http://www.mulesoft.org/schema/mule/core"
+      xmlns:http="http://www.mulesoft.org/schema/mule/http"
+      xmlns:ee="http://www.mulesoft.org/schema/mule/ee/core"
+      xmlns:doc="http://www.mulesoft.org/schema/mule/documentation"
+      xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+      xsi:schemaLocation="
+        http://www.mulesoft.org/schema/mule/core http://www.mulesoft.org/schema/mule/core/current/mule.xsd
+        http://www.mulesoft.org/schema/mule/http http://www.mulesoft.org/schema/mule/http/current/mule-http.xsd
+        http://www.mulesoft.org/schema/mule/ee/core http://www.mulesoft.org/schema/mule/ee/core/current/mule-ee.xsd">
+
+    <!--
+        Stand-ins for three system APIs so the project runs with no external systems.
+        The data is invented. Customer ids drive the behaviour:
+
+          C1001  everything works
+          C2002  orders backend is slow (4 s, longer than its 1.5 s timeout)
+          C3003  support backend returns 503
+          C404   CRM has no such customer (404)
+    -->
+
+    <flow name="mock-crm-flow">
+        <http:listener doc:name="Mock CRM" config-ref="HTTP_Listener_config"
+                       path="/mock/crm/customers/{id}" allowedMethods="GET">
+            <http:response statusCode="#[vars.status default 200]"/>
+        </http:listener>
+        <ee:transform doc:name="CRM response">
+            <ee:message>
+                <ee:set-payload><![CDATA[%dw 2.0
+output application/json
+var id = attributes.uriParams.id
+---
+if (id == "C404")
+    { message: "Customer " ++ id ++ " not found" }
+else
+    {
+        customerId: id,
+        name: "Asha Verma",
+        email: "asha.verma@example.com",
+        tier: "GOLD",
+        customerSince: "2019-04-12"
+    }]]></ee:set-payload>
+            </ee:message>
+            <ee:variables>
+                <ee:set-variable variableName="status"><![CDATA[%dw 2.0
+output application/java
+---
+if (attributes.uriParams.id == "C404") 404 else 200]]></ee:set-variable>
+            </ee:variables>
+        </ee:transform>
+    </flow>
+
+    <flow name="mock-orders-flow">
+        <http:listener doc:name="Mock orders" config-ref="HTTP_Listener_config"
+                       path="/mock/orders/customers/{id}/orders" allowedMethods="GET"/>
+        <ee:transform doc:name="Orders response">
+            <ee:message>
+                <ee:set-payload><![CDATA[%dw 2.0
+import wait from dw::Runtime
+output application/json
+var id = attributes.uriParams.id
+var body = {
+    customerId: id,
+    currency: "INR",
+    orders: [
+        { orderId: "SO-88121", orderDate: "2026-11-28", total: 4599.00, status: "DELIVERED" },
+        { orderId: "SO-87310", orderDate: "2026-10-03", total: 1249.50, status: "DELIVERED" },
+        { orderId: "SO-89004", orderDate: "2026-12-06", total: 899.00,  status: "SHIPPED" },
+        { orderId: "SO-80555", orderDate: "2026-06-19", total: 15999.00, status: "DELIVERED" }
+    ]
+}
+---
+if (id == "C2002") wait(body, 4000) else body]]></ee:set-payload>
+            </ee:message>
+        </ee:transform>
+    </flow>
+
+    <flow name="mock-support-flow">
+        <http:listener doc:name="Mock support" config-ref="HTTP_Listener_config"
+                       path="/mock/support/customers/{id}/tickets" allowedMethods="GET">
+            <http:response statusCode="#[vars.status default 200]"/>
+        </http:listener>
+        <ee:transform doc:name="Support response">
+            <ee:message>
+                <ee:set-payload><![CDATA[%dw 2.0
+output application/json
+var id = attributes.uriParams.id
+---
+if (id == "C3003")
+    { message: "Support service temporarily unavailable" }
+else
+    {
+        customerId: id,
+        tickets: [
+            { id: "TCK-5512", subject: "Refund not received for SO-87310", priority: "HIGH", status: "OPEN" },
+            { id: "TCK-5390", subject: "Change delivery address", priority: "LOW", status: "CLOSED" },
+            { id: "TCK-5601", subject: "Invoice copy needed", priority: "MEDIUM", status: "IN_PROGRESS" }
+        ]
+    }]]></ee:set-payload>
+            </ee:message>
+            <ee:variables>
+                <ee:set-variable variableName="status"><![CDATA[%dw 2.0
+output application/java
+---
+if (attributes.uriParams.id == "C3003") 503 else 200]]></ee:set-variable>
+            </ee:variables>
+        </ee:transform>
+    </flow>
+</mule>

@@ -1,0 +1,101 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<mule xmlns="http://www.mulesoft.org/schema/mule/core"
+      xmlns:munit="http://www.mulesoft.org/schema/mule/munit"
+      xmlns:munit-tools="http://www.mulesoft.org/schema/mule/munit-tools"
+      xmlns:doc="http://www.mulesoft.org/schema/mule/documentation"
+      xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+      xsi:schemaLocation="
+        http://www.mulesoft.org/schema/mule/core http://www.mulesoft.org/schema/mule/core/current/mule.xsd
+        http://www.mulesoft.org/schema/mule/munit http://www.mulesoft.org/schema/mule/munit/current/mule-munit.xsd
+        http://www.mulesoft.org/schema/mule/munit-tools http://www.mulesoft.org/schema/mule/munit-tools/current/mule-munit-tools.xsd">
+
+    <!--
+        These tests make real HTTP requests to the mock backend flows,
+        so the mock listeners are started for each test.
+    -->
+    <munit:config name="customer-360-test-suite.xml"/>
+
+    <munit:test name="full-view-when-all-systems-respond"
+                description="C1001: CRM, orders and support all answer, so the response is complete">
+        <munit:enable-flow-sources>
+            <munit:enable-flow-source value="mock-crm-flow"/>
+            <munit:enable-flow-source value="mock-orders-flow"/>
+            <munit:enable-flow-source value="mock-support-flow"/>
+        </munit:enable-flow-sources>
+        <munit:execution>
+            <munit:set-event doc:name="Customer C1001">
+                <munit:attributes value="#[{ uriParams: { customerId: 'C1001' } }]"/>
+            </munit:set-event>
+            <flow-ref doc:name="Customer 360" name="get-customer-360-flow"/>
+        </munit:execution>
+        <munit:validation>
+            <munit-tools:assert-that doc:name="HTTP 200" expression="#[vars.httpStatus default 200]" is="#[MunitTools::equalTo(200)]"/>
+            <munit-tools:assert-that doc:name="Not partial" expression="#[payload.partial]" is="#[MunitTools::equalTo(false)]"/>
+            <munit-tools:assert-that doc:name="Four orders" expression="#[payload.orders.count]" is="#[MunitTools::equalTo(4)]"/>
+            <munit-tools:assert-that doc:name="Newest order first" expression="#[payload.orders.recent[0].orderId]" is="#[MunitTools::equalTo('SO-89004')]"/>
+            <munit-tools:assert-that doc:name="Two open tickets" expression="#[payload.support.openTickets]" is="#[MunitTools::equalTo(2)]"/>
+        </munit:validation>
+    </munit:test>
+
+    <munit:test name="partial-view-when-orders-time-out"
+                description="C2002: orders takes longer than its timeout, so the response is partial">
+        <munit:enable-flow-sources>
+            <munit:enable-flow-source value="mock-crm-flow"/>
+            <munit:enable-flow-source value="mock-orders-flow"/>
+            <munit:enable-flow-source value="mock-support-flow"/>
+        </munit:enable-flow-sources>
+        <munit:execution>
+            <munit:set-event doc:name="Customer C2002">
+                <munit:attributes value="#[{ uriParams: { customerId: 'C2002' } }]"/>
+            </munit:set-event>
+            <flow-ref doc:name="Customer 360" name="get-customer-360-flow"/>
+        </munit:execution>
+        <munit:validation>
+            <munit-tools:assert-that doc:name="HTTP 200" expression="#[vars.httpStatus default 200]" is="#[MunitTools::equalTo(200)]"/>
+            <munit-tools:assert-that doc:name="Partial" expression="#[payload.partial]" is="#[MunitTools::equalTo(true)]"/>
+            <munit-tools:assert-that doc:name="Orders unavailable" expression="#[payload.orders.status]" is="#[MunitTools::equalTo('unavailable')]"/>
+            <munit-tools:assert-that doc:name="Timeout reason" expression="#[payload.orders.reason]" is="#[MunitTools::equalTo('HTTP:TIMEOUT')]"/>
+            <munit-tools:assert-that doc:name="Support still present" expression="#[payload.support.openTickets]" is="#[MunitTools::equalTo(2)]"/>
+        </munit:validation>
+    </munit:test>
+
+    <munit:test name="partial-view-when-support-is-down"
+                description="C3003: support returns 503, so the response is partial">
+        <munit:enable-flow-sources>
+            <munit:enable-flow-source value="mock-crm-flow"/>
+            <munit:enable-flow-source value="mock-orders-flow"/>
+            <munit:enable-flow-source value="mock-support-flow"/>
+        </munit:enable-flow-sources>
+        <munit:execution>
+            <munit:set-event doc:name="Customer C3003">
+                <munit:attributes value="#[{ uriParams: { customerId: 'C3003' } }]"/>
+            </munit:set-event>
+            <flow-ref doc:name="Customer 360" name="get-customer-360-flow"/>
+        </munit:execution>
+        <munit:validation>
+            <munit-tools:assert-that doc:name="Partial" expression="#[payload.partial]" is="#[MunitTools::equalTo(true)]"/>
+            <munit-tools:assert-that doc:name="Support unavailable" expression="#[payload.support.status]" is="#[MunitTools::equalTo('unavailable')]"/>
+            <munit-tools:assert-that doc:name="503 reason" expression="#[payload.support.reason]" is="#[MunitTools::equalTo('HTTP:SERVICE_UNAVAILABLE')]"/>
+            <munit-tools:assert-that doc:name="Orders still present" expression="#[payload.orders.count]" is="#[MunitTools::equalTo(4)]"/>
+        </munit:validation>
+    </munit:test>
+
+    <munit:test name="not-found-when-crm-has-no-customer"
+                description="C404: CRM returns 404, so the API returns 404 with an error body">
+        <munit:enable-flow-sources>
+            <munit:enable-flow-source value="mock-crm-flow"/>
+            <munit:enable-flow-source value="mock-orders-flow"/>
+            <munit:enable-flow-source value="mock-support-flow"/>
+        </munit:enable-flow-sources>
+        <munit:execution>
+            <munit:set-event doc:name="Customer C404">
+                <munit:attributes value="#[{ uriParams: { customerId: 'C404' } }]"/>
+            </munit:set-event>
+            <flow-ref doc:name="Customer 360" name="get-customer-360-flow"/>
+        </munit:execution>
+        <munit:validation>
+            <munit-tools:assert-that doc:name="HTTP 404" expression="#[vars.httpStatus]" is="#[MunitTools::equalTo(404)]"/>
+            <munit-tools:assert-that doc:name="Error code" expression="#[payload.error]" is="#[MunitTools::equalTo('CUSTOMER_NOT_FOUND')]"/>
+        </munit:validation>
+    </munit:test>
+</mule>

@@ -1,0 +1,29 @@
+# Local defaults. The three backends point at the mock flows in mock-backends.xml,
+# so the app runs on its own. Point host, port and basePath at real systems to use it for real.
+http:
+  port: "8081"
+
+# Overall limit for the whole Scatter-Gather. Keep it above every route's own
+# responseTimeout, so a slow backend fails inside its route (where the try scope
+# can catch it) instead of failing the whole scope.
+sg:
+  timeoutMs: "5000"
+  maxConcurrency: "3"
+
+crm:
+  host: "localhost"
+  port: "8081"
+  basePath: "/mock/crm"
+  timeoutMs: "2000"
+
+orders:
+  host: "localhost"
+  port: "8081"
+  basePath: "/mock/orders"
+  timeoutMs: "1500"
+
+support:
+  host: "localhost"
+  port: "8081"
+  basePath: "/mock/support"
+  timeoutMs: "1500"

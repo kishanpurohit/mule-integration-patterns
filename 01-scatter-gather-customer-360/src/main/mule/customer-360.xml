@@ -1,0 +1,189 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<mule xmlns="http://www.mulesoft.org/schema/mule/core"
+      xmlns:http="http://www.mulesoft.org/schema/mule/http"
+      xmlns:ee="http://www.mulesoft.org/schema/mule/ee/core"
+      xmlns:doc="http://www.mulesoft.org/schema/mule/documentation"
+      xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+      xsi:schemaLocation="
+        http://www.mulesoft.org/schema/mule/core http://www.mulesoft.org/schema/mule/core/current/mule.xsd
+        http://www.mulesoft.org/schema/mule/http http://www.mulesoft.org/schema/mule/http/current/mule-http.xsd
+        http://www.mulesoft.org/schema/mule/ee/core http://www.mulesoft.org/schema/mule/ee/core/current/mule-ee.xsd">
+
+    <!-- ===================== Global configuration ===================== -->
+
+    <configuration-properties doc:name="Configuration properties" file="config.yaml"/>
+
+    <http:listener-config name="HTTP_Listener_config" doc:name="HTTP Listener config">
+        <http:listener-connection host="0.0.0.0" port="${http.port}"/>
+    </http:listener-config>
+
+    <http:request-config name="CRM_API" doc:name="CRM system API" basePath="${crm.basePath}">
+        <http:request-connection host="${crm.host}" port="${crm.port}"/>
+    </http:request-config>
+
+    <http:request-config name="ORDERS_API" doc:name="Orders system API" basePath="${orders.basePath}">
+        <http:request-connection host="${orders.host}" port="${orders.port}"/>
+    </http:request-config>
+
+    <http:request-config name="SUPPORT_API" doc:name="Support system API" basePath="${support.basePath}">
+        <http:request-connection host="${support.host}" port="${support.port}"/>
+    </http:request-config>
+
+    <!-- ===================== Customer 360 process API ===================== -->
+    <!--
+        GET /api/customers/{customerId}/360
+
+        Calls CRM, orders and support in parallel and merges the results.
+        CRM is required: if it fails, the request fails (404 if the customer
+        does not exist, 502 otherwise). Orders and support are optional: if
+        either fails or times out, the response still returns with that
+        section marked "unavailable" and "partial": true.
+    -->
+    <flow name="get-customer-360-flow">
+        <http:listener doc:name="GET /api/customers/{customerId}/360"
+                       config-ref="HTTP_Listener_config"
+                       path="/api/customers/{customerId}/360"
+                       allowedMethods="GET">
+            <http:response statusCode="#[vars.httpStatus default 200]"/>
+            <http:error-response statusCode="#[vars.httpStatus default 500]">
+                <http:body><![CDATA[#[payload]]]></http:body>
+            </http:error-response>
+        </http:listener>
+
+        <set-variable doc:name="customerId" variableName="customerId"
+                      value="#[attributes.uriParams.customerId]"/>
+
+        <logger doc:name="Request received" level="INFO"
+                message="#['Customer 360 requested for ' ++ vars.customerId]"/>
+
+        <scatter-gather doc:name="Call CRM, orders and support in parallel"
+                        timeout="${sg.timeoutMs}"
+                        maxConcurrency="${sg.maxConcurrency}">
+
+            <!-- Route 0: CRM profile. Required, so no try scope: a failure here fails the scope. -->
+            <route>
+                <http:request doc:name="GET CRM customer" method="GET" config-ref="CRM_API"
+                              path="/customers/{id}" responseTimeout="${crm.timeoutMs}">
+                    <http:uri-params><![CDATA[#[{ id: vars.customerId }]]]></http:uri-params>
+                </http:request>
+            </route>
+
+            <!-- Route 1: orders. Optional: any error becomes an "unavailable" section. -->
+            <route>
+                <try doc:name="Orders (optional)">
+                    <http:request doc:name="GET customer orders" method="GET" config-ref="ORDERS_API"
+                                  path="/customers/{id}/orders" responseTimeout="${orders.timeoutMs}">
+                        <http:uri-params><![CDATA[#[{ id: vars.customerId }]]]></http:uri-params>
+                    </http:request>
+                    <error-handler>
+                        <on-error-continue doc:name="Orders unavailable" logException="false">
+                            <logger doc:name="Log orders failure" level="WARN"
+                                    message="#['Orders unavailable for ' ++ vars.customerId ++ ': ' ++ error.errorType.namespace ++ ':' ++ error.errorType.identifier]"/>
+                            <ee:transform doc:name="Orders fallback">
+                                <ee:message>
+                                    <ee:set-payload><![CDATA[%dw 2.0
+output application/json
+---
+{
+    status: "unavailable",
+    reason: error.errorType.namespace ++ ":" ++ error.errorType.identifier
+}]]></ee:set-payload>
+                                </ee:message>
+                            </ee:transform>
+                        </on-error-continue>
+                    </error-handler>
+                </try>
+            </route>
+
+            <!-- Route 2: support tickets. Optional, same handling as orders. -->
+            <route>
+                <try doc:name="Support (optional)">
+                    <http:request doc:name="GET customer tickets" method="GET" config-ref="SUPPORT_API"
+                                  path="/customers/{id}/tickets" responseTimeout="${support.timeoutMs}">
+                        <http:uri-params><![CDATA[#[{ id: vars.customerId }]]]></http:uri-params>
+                    </http:request>
+                    <error-handler>
+                        <on-error-continue doc:name="Support unavailable" logException="false">
+                            <logger doc:name="Log support failure" level="WARN"
+                                    message="#['Support unavailable for ' ++ vars.customerId ++ ': ' ++ error.errorType.namespace ++ ':' ++ error.errorType.identifier]"/>
+                            <ee:transform doc:name="Support fallback">
+                                <ee:message>
+                                    <ee:set-payload><![CDATA[%dw 2.0
+output application/json
+---
+{
+    status: "unavailable",
+    reason: error.errorType.namespace ++ ":" ++ error.errorType.identifier
+}]]></ee:set-payload>
+                                </ee:message>
+                            </ee:transform>
+                        </on-error-continue>
+                    </error-handler>
+                </try>
+            </route>
+        </scatter-gather>
+
+        <ee:transform doc:name="Merge into Customer 360">
+            <ee:message>
+                <ee:set-payload resource="dwl/merge-customer-360.dwl"/>
+            </ee:message>
+        </ee:transform>
+
+        <logger doc:name="Response ready" level="INFO"
+                message="#['Customer 360 built for ' ++ vars.customerId ++ ', partial=' ++ (payload.partial as String)]"/>
+
+        <error-handler>
+            <!--
+                A failed route makes Scatter-Gather throw MULE:COMPOSITE_ROUTING.
+                The error message payload holds "failures" and "results", keyed by route index.
+                Only route 0 (CRM) can fail here, because routes 1 and 2 handle their own errors.
+            -->
+            <on-error-continue doc:name="CRM failed" type="MULE:COMPOSITE_ROUTING">
+                <ee:transform doc:name="Map CRM failure to HTTP status">
+                    <ee:message>
+                        <ee:set-payload><![CDATA[%dw 2.0
+output application/json
+var crmError = error.errorMessage.payload.failures["0"]
+var notFound = (crmError.errorType.identifier default "") == "NOT_FOUND"
+---
+{
+    error: if (notFound) "CUSTOMER_NOT_FOUND" else "UPSTREAM_FAILURE",
+    message: if (notFound) "No customer with id " ++ vars.customerId
+             else "The customer profile service did not respond. Try again later.",
+    customerId: vars.customerId
+}]]></ee:set-payload>
+                    </ee:message>
+                    <ee:variables>
+                        <ee:set-variable variableName="httpStatus"><![CDATA[%dw 2.0
+output application/java
+var crmError = error.errorMessage.payload.failures["0"]
+---
+if ((crmError.errorType.identifier default "") == "NOT_FOUND") 404 else 502]]></ee:set-variable>
+                    </ee:variables>
+                </ee:transform>
+                <logger doc:name="Log CRM failure" level="ERROR"
+                        message="#['Customer 360 failed for ' ++ vars.customerId ++ ' with status ' ++ (vars.httpStatus as String)]"/>
+            </on-error-continue>
+
+            <on-error-continue doc:name="Anything else" type="ANY">
+                <ee:transform doc:name="Generic error">
+                    <ee:message>
+                        <ee:set-payload><![CDATA[%dw 2.0
+output application/json
+---
+{
+    error: "INTERNAL_ERROR",
+    message: "Something went wrong while building the customer view.",
+    customerId: vars.customerId
+}]]></ee:set-payload>
+                    </ee:message>
+                    <ee:variables>
+                        <ee:set-variable variableName="httpStatus"><![CDATA[500]]></ee:set-variable>
+                    </ee:variables>
+                </ee:transform>
+                <logger doc:name="Log unexpected error" level="ERROR"
+                        message="#['Unexpected error: ' ++ (error.description default '')]"/>
+            </on-error-continue>
+        </error-handler>
+    </flow>
+</mule>
