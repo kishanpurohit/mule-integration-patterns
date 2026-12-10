@@ -12,6 +12,8 @@ GET /api/customers/{customerId}/360
 | 1 | Orders | No | Section returned as `{"status": "unavailable"}`, `partial: true` |
 | 2 | Support tickets | No | Same as orders |
 
+![Customer 360 design: scatter-gather calls CRM, orders and support in parallel; optional routes fall back on error; results merge in DataWeave](https://integration-anywhere.com/wp-content/uploads/2026/12/mulesoft-scatter-gather-customer-360-design.webp)
+
 The scenario is illustrative. The three "systems" are mock flows inside the same app (`mock-backends.xml`), so the project runs with nothing else installed.
 
 ## What the project shows
