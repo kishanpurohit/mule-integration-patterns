@@ -1,0 +1,25 @@
+# Maven build output
+target/
+
+# Anypoint Studio and Eclipse workspace files
+.mule/
+.settings/
+.classpath
+.tooling-project
+.studio/
+
+# IntelliJ and VS Code
+.idea/
+*.iml
+.vscode/
+
+# Logs and temporary files
+*.log
+*.tmp
+.DS_Store
+Thumbs.db
+
+# Local secrets: never commit real credentials
+*.secure.properties
+local*.properties
+.env
