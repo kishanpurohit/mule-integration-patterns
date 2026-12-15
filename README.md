@@ -8,7 +8,7 @@ This repo is the companion code for the integration patterns series on [integrat
 
 | # | Pattern | Illustrative scenario | Folder | Status |
 |---|---------|-----------------------|--------|--------|
-| 1 | Scatter-Gather | A Customer 360 API combining CRM, orders and support data, with partial responses when an optional system fails | [`01-scatter-gather-customer-360`](01-scatter-gather-customer-360) | [Blog post](https://integration-anywhere.com/mulesoft-scatter-gather/) |
+| 1 | Scatter-Gather | A Customer 360 API combining CRM, orders and support data, with partial responses when an optional system fails | [`01-scatter-gather-customer-360`](01-scatter-gather-customer-360) | MUnit 4/4 passing (Mule 4.13.2) · [Blog post](https://integration-anywhere.com/mulesoft-scatter-gather/) |
 | 2 | Publish-subscribe with guaranteed delivery | An order event delivered to billing, inventory and notifications over an Anypoint MQ exchange, with a dead-letter queue | [`02-pub-sub-guaranteed-delivery`](02-pub-sub-guaranteed-delivery) | Code ready |
 | 3 | Idempotent receiver and safe retries | A payment webhook that is safe to deliver twice, with retries only for transient failures | [`03-idempotent-receiver`](03-idempotent-receiver) | Code ready |
 | 4 | Batch sync with a watermark | A scheduled sync of changed CRM customers into a warehouse table that resumes after failures | [`04-batch-sync-watermark`](04-batch-sync-watermark) | Code ready |
