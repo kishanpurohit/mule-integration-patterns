@@ -37,3 +37,7 @@ sleep 4; curl -s "http://localhost:8090/rates?weightKg=2&to=IN"   # primary agai
 - **The breaker state lives in one worker's Object Store.** With several workers, each keeps its own view unless you use a shared store. For queue consumers, the Anypoint MQ subscriber has a built-in circuit breaker (see pattern 02).
 - **Tune per dependency.** Threshold and cooldown depend on how the backend fails and recovers. The 3-second cooldown here is short so the demo and tests run quickly.
 - **Say when an answer is degraded.** The fallback rate is marked `estimated`, so the caller can show it differently.
+
+## Read the full write-up
+
+The design reasoning, diagrams and trade-offs are in [Circuit Breaker, Failover and Load Balancing in MuleSoft](https://integration-anywhere.com/mulesoft-circuit-breaker-failover/). It is part of the [MuleSoft integration patterns series](https://integration-anywhere.com/mulesoft-integration-patterns/).

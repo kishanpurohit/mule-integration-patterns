@@ -30,3 +30,7 @@ Known pairs: USD-INR, EUR-INR, GBP-INR. Anything else returns 404 and isn't cach
 - **The Cache scope only caches repeatable streams**, which is Mule's default.
 - **The default strategy keeps entries in memory on each worker.** This project configures its own Object Store strategy to control TTL and size. In a cluster or on CloudHub with several workers, choose a persistent or shared store if every worker should see the same entries.
 - **Pick the TTL with the business.** It's the longest time a caller may see an old rate.
+
+## Read the full write-up
+
+The design reasoning, diagrams and trade-offs are in [Cache-Aside in MuleSoft: Using the Cache Scope Properly](https://integration-anywhere.com/mulesoft-cache-scope-cache-aside/). It is part of the [MuleSoft integration patterns series](https://integration-anywhere.com/mulesoft-integration-patterns/).

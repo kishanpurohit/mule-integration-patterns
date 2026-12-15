@@ -38,3 +38,7 @@ curl -s -X POST http://localhost:8089/reports/quick -H 'Content-Type: applicatio
 - **VM queues connect flows within one app** (or apps sharing a domain). To hand work to a separate app, or survive the loss of a whole worker, use Anypoint MQ or JMS (see pattern 02).
 - **Clean up.** Finished jobs expire from the Object Store after `retentionHours`.
 - **Webhooks are an alternative to polling** when the caller can receive a callback.
+
+## Read the full write-up
+
+The design reasoning, diagrams and trade-offs are in [Async Request-Reply in MuleSoft: 202 Accepted, Queues and Polling](https://integration-anywhere.com/mulesoft-async-request-reply/). It is part of the [MuleSoft integration patterns series](https://integration-anywhere.com/mulesoft-integration-patterns/).

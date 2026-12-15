@@ -38,3 +38,7 @@ curl -s -X POST http://localhost:8087/checkout -H 'Content-Type: application/jso
 - **Compensation is not rollback.** A refund is a new transaction the customer can see. Design undo operations with the business.
 - **Undo operations must be idempotent** because they are retried.
 - **Crash in the middle.** This orchestrator keeps its progress in memory. For long sagas, persist each step (the saga log) and resume or compensate on restart.
+
+## Read the full write-up
+
+The design reasoning, diagrams and trade-offs are in [Saga Pattern in MuleSoft: Compensating Transactions Without XA](https://integration-anywhere.com/mulesoft-saga-pattern-compensation/). It is part of the [MuleSoft integration patterns series](https://integration-anywhere.com/mulesoft-integration-patterns/).

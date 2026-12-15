@@ -31,3 +31,7 @@ Customer IDs ending in `G` are GOLD; `C404` doesn't exist (404). EU countries ar
 - **Validate first.** Bad input is rejected before any backend is called.
 - **Enrich into a variable.** `target` keeps the original payload intact; Mule 4 has no separate enricher component.
 - **Keep routing rules readable.** If a `choice` grows to many branches, move the rules into configuration or a lookup table.
+
+## Read the full write-up
+
+The design reasoning, diagrams and trade-offs are in [Content Enricher and Content-Based Router in MuleSoft (with Validation)](https://integration-anywhere.com/mulesoft-content-based-router-enricher/). It is part of the [MuleSoft integration patterns series](https://integration-anywhere.com/mulesoft-integration-patterns/).

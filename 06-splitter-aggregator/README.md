@@ -32,3 +32,7 @@ Send 20 items to both endpoints and compare `durationMs`.
 - **Parallel For Each keeps every result in memory** until all items finish. For thousands of records, use a Batch Job instead (see pattern 04).
 - **`maxConcurrency` protects the backend.** Without it, every item is sent at once.
 - **Aggregating across separate messages** (for example, "collect orders for 5 minutes, then send one file") is a different job: use the Aggregators module from Exchange.
+
+## Read the full write-up
+
+The design reasoning, diagrams and trade-offs are in [Splitter and Aggregator in MuleSoft: Parallel For Each Done Right](https://integration-anywhere.com/mulesoft-splitter-aggregator-parallel-foreach/). It is part of the [MuleSoft integration patterns series](https://integration-anywhere.com/mulesoft-integration-patterns/).
