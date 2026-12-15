@@ -10,7 +10,7 @@ The scenario is illustrative; the provider is a mock flow that counts its calls,
 
 ## Run it
 
-Anypoint Studio 7.x, Mule 4.9+, Java 17. Port 8088.
+Anypoint Studio 7.x, Mule 4.13+, Java 17. Port 8088.
 
 ```bash
 time curl -s http://localhost:8088/fx/USD/INR   # ~0.8 s, from the provider

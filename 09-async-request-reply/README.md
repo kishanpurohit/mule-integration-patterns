@@ -14,7 +14,7 @@ The scenario is illustrative; the "report" is generated data with a configurable
 
 ## Run it
 
-Anypoint Studio 7.x, Mule 4.9+, Java 17. Port 8089.
+Anypoint Studio 7.x, Mule 4.13+, Java 17. Port 8089.
 
 ```bash
 curl -s -i -X POST http://localhost:8089/reports -H 'Content-Type: application/json' \

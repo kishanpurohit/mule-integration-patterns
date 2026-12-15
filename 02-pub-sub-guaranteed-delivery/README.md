@@ -33,7 +33,7 @@ The DLQ must be the same queue type, in the same region and environment as the q
 
 ## Run it
 
-Requirements: Anypoint Studio 7.x with Mule 4.9 or later, Java 17. The Anypoint MQ connector downloads from Exchange, so Studio needs to be signed in to your Anypoint account.
+Requirements: Anypoint Studio 7.x with Mule 4.13 or later, Java 17. The Anypoint MQ connector downloads from Exchange, so Studio needs to be signed in to your Anypoint account.
 
 1. Import this folder into Studio.
 2. In **Run Configurations → Arguments**, pass your values (never put them in `config.yaml`):

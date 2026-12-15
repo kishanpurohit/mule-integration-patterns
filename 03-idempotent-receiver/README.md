@@ -42,7 +42,7 @@ src/test/munit/payment-webhook-test-suite.xml
 
 ## Run it
 
-Requirements: Anypoint Studio 7.x with Mule 4.9 or later, Java 17.
+Requirements: Anypoint Studio 7.x with Mule 4.13 or later, Java 17.
 
 1. Import this folder into Studio and run it. It listens on port 8082.
 2. Send an event twice:

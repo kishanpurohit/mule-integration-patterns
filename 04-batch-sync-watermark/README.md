@@ -26,7 +26,7 @@ src/test/munit/customer-sync-test-suite.xml
 
 ## Run it
 
-Requirements: Anypoint Studio 7.x with Mule 4.9 or later, Java 17.
+Requirements: Anypoint Studio 7.x with Mule 4.13 or later, Java 17.
 
 ```bash
 # 1. Create the tables and sample data

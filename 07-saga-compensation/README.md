@@ -13,7 +13,7 @@ The scenario is illustrative; the three services are mock flows in `mock-service
 
 ## Run it
 
-Anypoint Studio 7.x, Mule 4.9+, Java 17. Port 8087.
+Anypoint Studio 7.x, Mule 4.13+, Java 17. Port 8087.
 
 ```bash
 # Success

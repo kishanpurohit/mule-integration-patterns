@@ -13,7 +13,7 @@ The scenario is illustrative; the pricing system is a mock flow that takes 200 m
 
 ## Run it
 
-Anypoint Studio 7.x, Mule 4.9+, Java 17. Port 8086.
+Anypoint Studio 7.x, Mule 4.13+, Java 17. Port 8086.
 
 ```bash
 curl -s -X POST http://localhost:8086/prices/bulk -H 'Content-Type: application/json' \

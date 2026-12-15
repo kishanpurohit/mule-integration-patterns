@@ -14,7 +14,7 @@ The scenario is illustrative; carriers are mock flows you can switch up and down
 
 ## Run it
 
-Anypoint Studio 7.x, Mule 4.9+, Java 17. Port 8090.
+Anypoint Studio 7.x, Mule 4.13+, Java 17. Port 8090.
 
 ```bash
 curl -s "http://localhost:8090/rates?weightKg=2&to=IN"            # primary, node A

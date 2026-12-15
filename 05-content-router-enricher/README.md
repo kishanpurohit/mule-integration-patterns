@@ -12,7 +12,7 @@ The scenario is illustrative; the customer API and distribution centres are mock
 
 ## Run it
 
-Anypoint Studio 7.x, Mule 4.9+, Java 17. Port 8085.
+Anypoint Studio 7.x, Mule 4.13+, Java 17. Port 8085.
 
 ```bash
 curl -s -X POST http://localhost:8085/orders/fulfil -H 'Content-Type: application/json' \

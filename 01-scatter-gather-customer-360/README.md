@@ -36,7 +36,7 @@ src/test/munit/customer-360-test-suite.xml
 
 ## Requirements
 
-- Anypoint Studio 7.x with Mule runtime 4.9 or later
+- Anypoint Studio 7.x with Mule runtime 4.13 or later
 - Java 17
 - Maven 3.9 if you run the tests from the command line
 
