@@ -49,6 +49,10 @@
             </munit:set-event>
             <flow-ref name="get-fx-rate-flow"/>
             <os:retrieve key="EUR-INR" objectStore="mock_provider_calls_store" target="before"/>
+            <!-- The HTTP call inside get-fx-rate-flow replaced the attributes, so set the URI params again -->
+            <munit:set-event cloneOriginalEvent="true">
+                <munit:attributes value="#[vars.eurInr]"/>
+            </munit:set-event>
             <flow-ref name="invalidate-fx-rate-flow"/>
             <munit:set-event cloneOriginalEvent="true">
                 <munit:attributes value="#[vars.eurInr]"/>
