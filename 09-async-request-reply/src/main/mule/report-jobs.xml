@@ -36,7 +36,7 @@
 
     <!-- ===================== Async request-reply ===================== -->
     <!--
-        POST /reports   { type: "sales" | "stock", rows, simulateMs }
+        POST /reports   { "type": "sales" | "stock", rows, simulateMs }
 
         Accept the work, put it on a persistent queue and answer at once with
         202 Accepted, a job ID and where to check. The caller never waits on

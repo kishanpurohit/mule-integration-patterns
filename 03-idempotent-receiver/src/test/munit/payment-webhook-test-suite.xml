@@ -24,7 +24,7 @@
         </munit:enable-flow-sources>
         <munit:execution>
             <set-variable variableName="testPaymentId" value="#['PAY-' ++ uuid()]"/>
-            <set-payload value='#[output application/json --- { eventId: "EVT-" ++ uuid(), type: "payment.succeeded", paymentId: vars.testPaymentId, orderId: "SO-1001", amount: 4599.00, currency: "INR" }]' mimeType="application/json"/>
+            <set-payload value='#[output application/json --- { eventId: "EVT-" ++ uuid(), "type": "payment.succeeded", paymentId: vars.testPaymentId, orderId: "SO-1001", amount: 4599.00, currency: "INR" }]' mimeType="application/json"/>
             <flow-ref doc:name="Webhook" name="payment-webhook-flow"/>
         </munit:execution>
         <munit:validation>
@@ -41,7 +41,7 @@
         </munit:enable-flow-sources>
         <munit:execution>
             <set-variable variableName="testPaymentId" value="#['PAY-' ++ uuid()]"/>
-            <set-variable variableName="event" value='#[output application/json --- { eventId: "EVT-" ++ uuid(), type: "payment.succeeded", paymentId: vars.testPaymentId, orderId: "SO-1002", amount: 1249.50, currency: "INR" }]'/>
+            <set-variable variableName="event" value='#[output application/json --- { eventId: "EVT-" ++ uuid(), "type": "payment.succeeded", paymentId: vars.testPaymentId, orderId: "SO-1002", amount: 1249.50, currency: "INR" }]'/>
             <set-payload value="#[vars.event]" mimeType="application/json"/>
             <flow-ref doc:name="First delivery" name="payment-webhook-flow"/>
             <set-variable variableName="firstStatus" value="#[payload.status]"/>
@@ -64,7 +64,7 @@
         </munit:enable-flow-sources>
         <munit:execution>
             <set-variable variableName="testPaymentId" value="#['FLAKY-' ++ uuid()]"/>
-            <set-payload value='#[output application/json --- { eventId: "EVT-" ++ uuid(), type: "payment.succeeded", paymentId: vars.testPaymentId, orderId: "SO-1003", amount: 899.00, currency: "INR" }]' mimeType="application/json"/>
+            <set-payload value='#[output application/json --- { eventId: "EVT-" ++ uuid(), "type": "payment.succeeded", paymentId: vars.testPaymentId, orderId: "SO-1003", amount: 899.00, currency: "INR" }]' mimeType="application/json"/>
             <flow-ref doc:name="Webhook" name="payment-webhook-flow"/>
             <os:retrieve doc:name="Ledger attempts" key="#[vars.testPaymentId]" objectStore="ledger_attempts_store" target="ledgerAttempts"/>
         </munit:execution>
@@ -81,7 +81,7 @@
         </munit:enable-flow-sources>
         <munit:execution>
             <set-variable variableName="testEventId" value="#['EVT-' ++ uuid()]"/>
-            <set-payload value='#[output application/json --- { eventId: vars.testEventId, type: "payment.succeeded", paymentId: "DOWN-" ++ uuid(), orderId: "SO-1004", amount: 15999.00, currency: "INR" }]' mimeType="application/json"/>
+            <set-payload value='#[output application/json --- { eventId: vars.testEventId, "type": "payment.succeeded", paymentId: "DOWN-" ++ uuid(), orderId: "SO-1004", amount: 15999.00, currency: "INR" }]' mimeType="application/json"/>
             <flow-ref doc:name="Webhook" name="payment-webhook-flow"/>
             <os:contains doc:name="Claim still held?" key="#[vars.testEventId]" objectStore="processed_events_store" target="stillClaimed"/>
         </munit:execution>
@@ -99,7 +99,7 @@
         </munit:enable-flow-sources>
         <munit:execution>
             <set-variable variableName="testPaymentId" value="#['PAY-' ++ uuid()]"/>
-            <set-payload value='#[output application/json --- { eventId: "EVT-" ++ uuid(), type: "payment.succeeded", paymentId: vars.testPaymentId, orderId: "SO-1005", amount: 0, currency: "INR" }]' mimeType="application/json"/>
+            <set-payload value='#[output application/json --- { eventId: "EVT-" ++ uuid(), "type": "payment.succeeded", paymentId: vars.testPaymentId, orderId: "SO-1005", amount: 0, currency: "INR" }]' mimeType="application/json"/>
             <flow-ref doc:name="Webhook" name="payment-webhook-flow"/>
             <os:retrieve doc:name="Ledger attempts" key="#[vars.testPaymentId]" objectStore="ledger_attempts_store" target="ledgerAttempts"/>
         </munit:execution>
@@ -112,7 +112,7 @@
 
     <munit:test name="missing-event-id-is-a-bad-request" description="No eventId: 400, nothing stored">
         <munit:execution>
-            <set-payload value='#[output application/json --- { type: "payment.succeeded", paymentId: "PAY-X", amount: 10 }]' mimeType="application/json"/>
+            <set-payload value='#[output application/json --- { "type": "payment.succeeded", paymentId: "PAY-X", amount: 10 }]' mimeType="application/json"/>
             <flow-ref doc:name="Webhook" name="payment-webhook-flow"/>
         </munit:execution>
         <munit:validation>
