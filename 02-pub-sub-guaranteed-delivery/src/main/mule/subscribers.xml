@@ -30,7 +30,7 @@
                                 destination="${mq.queues.billing}"/>
         <set-variable doc:name="orderId" variableName="orderId" value="#[payload.order.orderId]"/>
         <logger doc:name="Create invoice" level="INFO"
-                message="#['[billing] Invoice created for order ' ++ vars.orderId ++ ', total ' ++ ((payload.order.total default 0) as String)]"/>
+                message="#[output text/plain --- '[billing] Invoice created for order ' ++ vars.orderId ++ ', total ' ++ ((payload.order.total default 0) as String)]"/>
     </flow>
 
     <flow name="inventory-subscriber-flow">
@@ -38,7 +38,7 @@
                                 destination="${mq.queues.inventory}"/>
         <set-variable doc:name="orderId" variableName="orderId" value="#[payload.order.orderId]"/>
         <logger doc:name="Reserve stock" level="INFO"
-                message="#['[inventory] Reserved ' ++ (sizeOf(payload.order.items default []) as String) ++ ' lines for order ' ++ vars.orderId]"/>
+                message="#[output text/plain --- '[inventory] Reserved ' ++ (sizeOf(payload.order.items default []) as String) ++ ' lines for order ' ++ vars.orderId]"/>
     </flow>
 
     <flow name="notifications-subscriber-flow">
@@ -52,14 +52,14 @@
             </when>
             <otherwise>
                 <logger doc:name="Send confirmation" level="INFO"
-                        message="#['[notifications] Confirmation sent to ' ++ payload.order.customer.email ++ ' for order ' ++ vars.orderId]"/>
+                        message="#[output text/plain --- '[notifications] Confirmation sent to ' ++ payload.order.customer.email ++ ' for order ' ++ vars.orderId]"/>
             </otherwise>
         </choice>
         <error-handler>
             <!-- Propagate, so AUTO mode does not acknowledge and the broker redelivers. -->
             <on-error-propagate doc:name="Let the broker redeliver" type="ANY">
                 <logger doc:name="Log failure" level="WARN"
-                        message="#['[notifications] Failed for order ' ++ (vars.orderId default '?') ++ ': ' ++ error.description ++ '. Message returns to the queue.']"/>
+                        message="#[output text/plain --- '[notifications] Failed for order ' ++ (vars.orderId default '?') ++ ': ' ++ error.description ++ '. Message returns to the queue.']"/>
             </on-error-propagate>
         </error-handler>
     </flow>
@@ -69,6 +69,6 @@
         <anypoint-mq:subscriber doc:name="order-events-dlq" config-ref="Anypoint_MQ_Config"
                                 destination="${mq.queues.deadLetter}"/>
         <logger doc:name="Alert" level="ERROR"
-                message="#['[dead-letter] ' ++ (payload.'type' default 'unknown') ++ ' ' ++ (payload.eventId default '?') ++ ' for order ' ++ (payload.order.orderId default '?') ++ ' needs attention.']"/>
+                message="#[output text/plain --- '[dead-letter] ' ++ (payload.'type' default 'unknown') ++ ' ' ++ (payload.eventId default '?') ++ ' for order ' ++ (payload.order.orderId default '?') ++ ' needs attention.']"/>
     </flow>
 </mule>

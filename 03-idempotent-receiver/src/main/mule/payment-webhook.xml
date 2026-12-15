@@ -118,7 +118,7 @@ output application/json
                     <os:value><![CDATA[#[{ status: "REJECTED", at: now() as String }]]]></os:value>
                 </os:store>
                 <logger doc:name="Alert" level="WARN"
-                        message="#['Ledger rejected event ' ++ vars.eventId ++ '. Acknowledged so the provider stops retrying; needs manual review.']"/>
+                        message="#[output text/plain --- 'Ledger rejected event ' ++ vars.eventId ++ '. Acknowledged so the provider stops retrying; needs manual review.']"/>
                 <ee:transform doc:name="Rejected response">
                     <ee:message>
                         <ee:set-payload><![CDATA[%dw 2.0
@@ -181,7 +181,7 @@ if (vars.existing.status == "PROCESSING") 409 else 200]]></ee:set-variable>
                     </ee:variables>
                 </ee:transform>
                 <logger doc:name="Log duplicate" level="INFO"
-                        message="#['Duplicate delivery of ' ++ vars.eventId ++ ' (' ++ vars.existing.status ++ ')']"/>
+                        message="#[output text/plain --- 'Duplicate delivery of ' ++ vars.eventId ++ ' (' ++ vars.existing.status ++ ')']"/>
             </on-error-continue>
 
             <!-- Ledger still down after all retries: release the claim so the provider's retry can succeed. -->

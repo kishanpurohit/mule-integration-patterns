@@ -127,7 +127,7 @@ else
                         <os:value><![CDATA[#[vars.nextBreaker]]]></os:value>
                     </os:store>
                     <logger doc:name="Log" level="WARN"
-                            message="#['Primary carrier failed (' ++ (vars.nextBreaker.failures as String) ++ ' in a row). Circuit is ' ++ vars.nextBreaker.state]"/>
+                            message="#[output text/plain --- 'Primary carrier failed (' ++ (vars.nextBreaker.failures as String) ++ ' in a row). Circuit is ' ++ vars.nextBreaker.state]"/>
                 </on-error-propagate>
             </error-handler>
         </try>

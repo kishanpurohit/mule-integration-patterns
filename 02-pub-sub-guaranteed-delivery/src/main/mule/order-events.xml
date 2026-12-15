@@ -72,7 +72,7 @@ output application/json
                              destination="${mq.exchange}" messageId="#[vars.eventId]"/>
 
         <logger doc:name="Published" level="INFO"
-                message="#['Published order.placed ' ++ vars.eventId ++ ' for order ' ++ vars.orderId]"/>
+                message="#[output text/plain --- 'Published order.placed ' ++ vars.eventId ++ ' for order ' ++ vars.orderId]"/>
 
         <ee:transform doc:name="202 Accepted">
             <ee:message>

@@ -76,7 +76,7 @@ ORDER BY UPDATED_AT]]></db:sql>
         <choice doc:name="Anything changed?">
             <when expression="#[isEmpty(payload)]">
                 <logger doc:name="Nothing to do" level="INFO"
-                        message="#['No changes since ' ++ vars.watermark]"/>
+                        message="#[output text/plain --- 'No changes since ' ++ vars.watermark]"/>
             </when>
             <otherwise>
                 <ee:transform doc:name="Newest change in this run">
@@ -91,7 +91,7 @@ max(payload.UPDATED_AT)]]></ee:set-variable>
                     <os:value><![CDATA[#[vars.pendingWatermark]]]></os:value>
                 </os:store>
                 <logger doc:name="Starting" level="INFO"
-                        message="#['Syncing ' ++ (sizeOf(payload) as String) ++ ' changed customers since ' ++ vars.watermark]"/>
+                        message="#[output text/plain --- 'Syncing ' ++ (sizeOf(payload) as String) ++ ' changed customers since ' ++ vars.watermark]"/>
 
                 <batch:job jobName="customer-sync-batch" doc:name="Upsert into warehouse"
                            maxFailedRecords="-1" blockSize="${sync.blockSize}">
@@ -128,11 +128,11 @@ VALUES (:id, :name, :email, :tier, CAST(:updatedAt AS TIMESTAMP), CURRENT_TIMEST
                                     <os:value><![CDATA[#[vars.pending]]]></os:value>
                                 </os:store>
                                 <logger doc:name="Done" level="INFO"
-                                        message="#['Synced ' ++ (payload.successfulRecords as String) ++ ' customers. Watermark is now ' ++ vars.pending]"/>
+                                        message="#[output text/plain --- 'Synced ' ++ (payload.successfulRecords as String) ++ ' customers. Watermark is now ' ++ vars.pending]"/>
                             </when>
                             <otherwise>
                                 <logger doc:name="Hold watermark" level="WARN"
-                                        message="#[(payload.failedRecords as String) ++ ' of ' ++ (payload.totalRecords as String) ++ ' records failed. Watermark not moved; the next run will retry them.']"/>
+                                        message="#[output text/plain --- (payload.failedRecords as String) ++ ' of ' ++ (payload.totalRecords as String) ++ ' records failed. Watermark not moved; the next run will retry them.']"/>
                             </otherwise>
                         </choice>
                     </batch:on-complete>

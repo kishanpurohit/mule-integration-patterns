@@ -93,7 +93,7 @@ output application/json
                 <set-variable doc:name="reason" variableName="reason"
                               value="#[error.errorType.namespace ++ ':' ++ error.errorType.identifier]"/>
                 <logger doc:name="Log" level="WARN"
-                        message="#['Checkout ' ++ (vars.order.orderId default '?') ++ ' failed at ' ++ vars.step ++ ' (' ++ vars.reason ++ '). Compensating.']"/>
+                        message="#[output text/plain --- 'Checkout ' ++ (vars.order.orderId default '?') ++ ' failed at ' ++ vars.step ++ ' (' ++ vars.reason ++ '). Compensating.']"/>
                 <flow-ref doc:name="Undo completed steps" name="compensate"/>
                 <os:store doc:name="Log CANCELLED" key="#[vars.order.orderId default 'unknown']" objectStore="saga_log_store">
                     <os:value><![CDATA[#[{ status: "CANCELLED", failedStep: vars.step, compensated: vars.compensated, at: now() as String }]]]></os:value>
